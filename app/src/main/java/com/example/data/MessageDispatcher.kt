@@ -1,0 +1,153 @@
+package com.example.data
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.net.toUri
+import com.example.model.AccountSummary
+import com.example.model.AppSettingsEntity
+import com.example.model.TransactionEntity
+import com.example.model.TransactionType
+import com.example.model.WhatsAppPreference
+import java.net.URLEncoder
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * منسق ومُرسل رسائل الإشعارات عبر الواتساب والرسائل النصية SMS
+ * باستخدام نصوص الإشعارات الافتراضية المخصصة في AppSettingsEntity.
+ */
+object MessageDispatcher {
+
+  fun formatBalanceNotification(
+    account: AccountSummary,
+    settings: AppSettingsEntity,
+    latestTransaction: TransactionEntity? = null,
+    includeDetails: Boolean = true,
+  ): String {
+    val sb = StringBuilder()
+    sb.appendLine("${settings.msgIntro} ${settings.msgBusinessName}")
+    sb.appendLine("الأخ/ ${account.name}")
+
+    if (includeDetails && latestTransaction != null) {
+      val txPhrase = if (latestTransaction.type == TransactionType.DEBIT) {
+        settings.msgDebitPhrase
+      } else {
+        settings.msgCreditPhrase
+      }
+      val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        .format(Date(latestTransaction.timestamp))
+      sb.appendLine("$txPhrase: ${formatMoney(latestTransaction.amount)} ${account.currencyName}")
+      if (latestTransaction.details.isNotBlank()) {
+        sb.appendLine("التفاصيل: ${latestTransaction.details}")
+      }
+      sb.appendLine("التاريخ: $dateStr")
+    }
+
+    val totalLine = when {
+      account.netBalance > 0.0 ->
+        "${settings.msgTotalCreditPhrase}: ${formatMoney(account.netBalance)} ${account.currencyName}"
+      account.netBalance < 0.0 ->
+        "${settings.msgTotalDebitPhrase}: ${formatMoney(abs(account.netBalance))} ${account.currencyName}"
+      else -> "الرصيد متزن: 0 ${account.currencyName}"
+    }
+    sb.append(totalLine)
+    return sb.toString()
+  }
+
+  fun sendViaWhatsApp(
+    context: Context,
+    message: String,
+    phoneNumber: String = "",
+    preference: WhatsAppPreference = WhatsAppPreference.STANDARD,
+  ) {
+    val cleanPhone = phoneNumber.filter { it.isDigit() }
+    val targetPackage = when (preference) {
+      WhatsAppPreference.STANDARD -> "com.whatsapp"
+      WhatsAppPreference.BUSINESS -> "com.whatsapp.w4b"
+    }
+
+    val isPackageInstalled = isAppInstalled(context, targetPackage)
+    if (isPackageInstalled && cleanPhone.isNotEmpty()) {
+      val encodedMsg = URLEncoder.encode(message, "UTF-8")
+      val waUri = "https://api.whatsapp.com/send?phone=$cleanPhone&text=$encodedMsg".toUri()
+      val intent = Intent(Intent.ACTION_VIEW, waUri).apply {
+        setPackage(targetPackage)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      runCatching {
+        context.startActivity(intent)
+        return
+      }
+    }
+
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+      type = "text/plain"
+      putExtra(Intent.EXTRA_TEXT, message)
+      if (isPackageInstalled) {
+        setPackage(targetPackage)
+      }
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    runCatching {
+      context.startActivity(sendIntent)
+    }.onFailure {
+      val fallback = Intent.createChooser(
+        Intent(Intent.ACTION_SEND).apply {
+          type = "text/plain"
+          putExtra(Intent.EXTRA_TEXT, message)
+        },
+        "إرسال عبر واتساب",
+      ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+      context.startActivity(fallback)
+    }
+  }
+
+  fun sendViaSms(
+    context: Context,
+    message: String,
+    phoneNumber: String = "",
+  ) {
+    val uri = "smsto:${phoneNumber.trim()}".toUri()
+    val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+      putExtra("sms_body", message)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+      context.startActivity(intent)
+    }.onFailure {
+      val fallback = Intent.createChooser(
+        Intent(Intent.ACTION_SEND).apply {
+          type = "text/plain"
+          putExtra(Intent.EXTRA_TEXT, message)
+        },
+        "إرسال رسالة نصية",
+      ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+      context.startActivity(fallback)
+    }
+  }
+
+  private fun isAppInstalled(context: Context, packageName: String): Boolean {
+    return runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(packageName, 0)
+      }
+      true
+    }.getOrDefault(false)
+  }
+
+  private fun formatMoney(value: Double): String {
+    return NumberFormat.getNumberInstance(Locale.US).apply {
+      maximumFractionDigits = 2
+      minimumFractionDigits = 0
+    }.format(value)
+  }
+}

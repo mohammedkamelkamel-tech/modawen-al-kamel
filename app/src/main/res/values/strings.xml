@@ -1,0 +1,55 @@
+<resources>
+    <string name="app_name">مدونة الكامل</string>
+    <string name="drawer_subtitle">مدونة الحسابات والديون</string>
+    <string name="all_categories">الكل</string>
+    <string name="all_currencies">كل العملات</string>
+    <string name="credit_label">له</string>
+    <string name="debit_label">عليه</string>
+    <string name="net_balance_credit">الرصيد له : %1$s %2$s</string>
+    <string name="net_balance_debit">الرصيد عليه : %1$s %2$s</string>
+    <string name="net_balance_zero">الرصيد متزن : 0 %1$s</string>
+    <string name="search_accounts_hint">ابحث عن اسم الحساب أو رقم الهاتف…</string>
+    <string name="empty_accounts_message">لا توجد حسابات في هذا التصنيف حالياً</string>
+    <string name="empty_accounts_tip">اضغط على زر الإضافة بالأسفل لإنشاء أول حساب والبدء بتسجيل العمليات</string>
+    <string name="add_account_action">إضافة حساب</string>
+    <string name="add_transaction_action">إضافة عملية</string>
+    <string name="transactions_count_desc">عدد العمليات</string>
+    <string name="account_status_desc">حالة رصيد الحساب</string>
+    <string name="open_drawer_desc">فتح القائمة الجانبية</string>
+    <string name="export_reports_desc">إصدار تقارير PDF أو Excel</string>
+    <string name="more_options_desc">المزيد من الخيارات</string>
+    <string name="navigate_back_desc">رجوع</string>
+
+    <!-- عناصر القائمة الجانبية -->
+    <string name="nav_home">لوحة الحسابات الرئيسية</string>
+    <string name="nav_personal_profile">البيانات الشخصية</string>
+    <string name="nav_general_settings">الإعدادات العامة</string>
+    <string name="nav_auto_messages">إشعارات الرصيد التلقائية</string>
+    <string name="nav_categories">إدارة التصنيفات</string>
+    <string name="nav_currencies">إدارة العملات</string>
+    <string name="nav_local_backup">النسخ الاحتياطي والاسترجاع</string>
+    <string name="nav_drive_sync">حفظ البيانات على جوجل درايف</string>
+
+    <!-- نافذة التقارير -->
+    <string name="reports_title">التقارير</string>
+    <string name="report_total_amounts">إجمالي المبالغ</string>
+    <string name="report_all_details">تفاصيل جميع المبالغ</string>
+    <string name="report_monthly_totals">إجمالي المبالغ شهرياً</string>
+    <string name="report_categories_currencies">إجمالي التصنيفات والعملات</string>
+    <string name="report_category_monthly">تفصيلي المبالغ شهرياً للتصنيف الحالي</string>
+    <string name="report_show_sort_options">إظهار خيارات ترتيب التقرير</string>
+    <string name="report_select_date_range">تحديد تاريخ الفترة</string>
+
+    <!-- شاشة تفاصيل الحساب وكشف الحساب -->
+    <string name="account_ceiling_label">سقف الحساب:</string>
+    <string name="col_date">التاريخ</string>
+    <string name="col_amount">المبلغ</string>
+    <string name="col_details">التفاصيل</string>
+    <string name="col_balance">الرصيد</string>
+    <string name="call_account_desc">الاتصال بالحساب</string>
+    <string name="save_and_exit">حفظ وخروج</string>
+    <string name="save_and_add_another">حفظ و إضافة عملية</string>
+    <string name="edit_transaction_title">تعديل عملية</string>
+    <string name="delete_transaction">حذف العملية</string>
+    <string name="empty_transactions_message">لا توجد عمليات مسجلة لهذا الحساب بعد</string>
+</resources>

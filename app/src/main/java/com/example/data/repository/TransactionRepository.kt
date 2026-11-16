@@ -1,0 +1,158 @@
+package com.example.data.repository
+
+import com.example.data.dao.AccountDao
+import com.example.data.dao.TransactionDao
+import com.example.model.AccountEntity
+import com.example.model.LedgerTotals
+import com.example.model.TransactionEntity
+import com.example.model.TransactionType
+import com.example.model.TransactionWithBalance
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+
+class TransactionRepository(
+  private val transactionDao: TransactionDao,
+  private val accountDao: AccountDao,
+) {
+
+  fun getTransactionsForAccount(
+    accountId: Long,
+    currencyId: Long? = null,
+  ): Flow<List<TransactionEntity>> {
+    return transactionDao.getTransactionsForAccount(accountId = accountId, currencyId = currencyId)
+  }
+
+  /**
+   * إرجاع قائمة المعاملات مع الرصيد التراكمي المحسوب لكل عملية مرتبة من الأحدث إلى الأقدم
+   * للعرض في جدول كشف الحساب (التاريخ | المبلغ | التفاصيل | الرصيد).
+   */
+  fun getTransactionsWithRunningBalance(
+    accountId: Long,
+    currencyId: Long? = null,
+  ): Flow<List<TransactionWithBalance>> {
+    return combine(
+      accountDao.getAccountById(accountId),
+      transactionDao.getTransactionsChronological(accountId = accountId, currencyId = currencyId),
+    ) { account: AccountEntity?, chronological: List<TransactionEntity> ->
+      val openingSigned = computeSignedOpeningBalance(account, currencyId)
+      var running = openingSigned
+      val computed = chronological.map { tx ->
+        running += if (tx.type == TransactionType.CREDIT) tx.amount else -tx.amount
+        TransactionWithBalance(transaction = tx, runningBalance = running)
+      }
+      computed.reversed()
+    }
+  }
+
+  fun searchTransactionsByDateRange(
+    accountId: Long,
+    startTimestamp: Long,
+    endTimestamp: Long,
+  ): Flow<List<TransactionEntity>> {
+    return transactionDao.searchTransactionsByDateRange(
+      accountId = accountId,
+      startTimestamp = startTimestamp,
+      endTimestamp = endTimestamp,
+    )
+  }
+
+  fun getAccountTotals(accountId: Long, currencyId: Long? = null): Flow<LedgerTotals?> {
+    return transactionDao.getAccountTotals(accountId = accountId, currencyId = currencyId)
+  }
+
+  fun getGlobalTransactionTotals(currencyId: Long? = null): Flow<LedgerTotals> {
+    return transactionDao.getGlobalTransactionTotals(currencyId = currencyId)
+  }
+
+  suspend fun getTransactionsForReport(
+    startTimestamp: Long? = null,
+    endTimestamp: Long? = null,
+  ): List<TransactionEntity> {
+    return transactionDao.getTransactionsForReport(
+      startTimestamp = startTimestamp,
+      endTimestamp = endTimestamp,
+    )
+  }
+
+  suspend fun getAccountTransactionsForReport(
+    accountId: Long,
+    currencyId: Long? = null,
+    startTimestamp: Long? = null,
+    endTimestamp: Long? = null,
+  ): List<TransactionEntity> {
+    return transactionDao.getAccountTransactionsForReport(
+      accountId = accountId,
+      currencyId = currencyId,
+      startTimestamp = startTimestamp,
+      endTimestamp = endTimestamp,
+    )
+  }
+
+  suspend fun insertTransaction(transaction: TransactionEntity): Long {
+    val id = transactionDao.insertTransaction(transaction)
+    accountDao.touchAccount(transaction.accountId)
+    return id
+  }
+
+  suspend fun updateTransaction(transaction: TransactionEntity) {
+    transactionDao.updateTransaction(transaction)
+    accountDao.touchAccount(transaction.accountId)
+  }
+
+  suspend fun deleteTransaction(transaction: TransactionEntity) {
+    transactionDao.deleteTransaction(transaction)
+    accountDao.touchAccount(transaction.accountId)
+  }
+
+  suspend fun archiveTransactionsBefore(cutoffTimestamp: Long): Int {
+    return transactionDao.archiveTransactionsBefore(cutoffTimestamp)
+  }
+
+  /**
+   * الإغلاق السنوي للحسابات:
+   * يدمج صافي العمليات غير المؤرشفة قبل تاريخ الإغلاق في الرصيد الافتتاحي لكل حساب
+   * للحفاظ على الرصيد الصافي بدقة، ثم يؤرشف العمليات القديمة.
+   */
+  suspend fun performAnnualClosing(cutoffTimestamp: Long): Int {
+    val accounts = accountDao.getAllAccountsList()
+    val transactions = transactionDao.getNonArchivedTransactionsBefore(cutoffTimestamp)
+    if (transactions.isEmpty()) return 0
+
+    val byAccount = transactions.groupBy { it.accountId }
+    val now = System.currentTimeMillis()
+    for (account in accounts) {
+      val accountTxs = byAccount[account.id].orEmpty()
+      if (accountTxs.isEmpty()) continue
+
+      var signedOpening = if (account.openingBalanceType == TransactionType.CREDIT) {
+        account.openingBalance
+      } else {
+        -account.openingBalance
+      }
+      for (tx in accountTxs) {
+        if (tx.currencyId == account.currencyId) {
+          signedOpening += if (tx.type == TransactionType.CREDIT) tx.amount else -tx.amount
+        }
+      }
+      val newType = if (signedOpening >= 0.0) TransactionType.CREDIT else TransactionType.DEBIT
+      val newBalance = kotlin.math.abs(signedOpening)
+      accountDao.updateOpeningBalance(
+        accountId = account.id,
+        openingBalance = newBalance,
+        openingBalanceType = newType,
+        updatedAt = now,
+      )
+    }
+    return transactionDao.archiveTransactionsBefore(cutoffTimestamp)
+  }
+
+  private fun computeSignedOpeningBalance(account: AccountEntity?, currencyId: Long?): Double {
+    if (account == null) return 0.0
+    if (currencyId != null && currencyId != account.currencyId) return 0.0
+    return if (account.openingBalanceType == TransactionType.CREDIT) {
+      account.openingBalance
+    } else {
+      -account.openingBalance
+    }
+  }
+}

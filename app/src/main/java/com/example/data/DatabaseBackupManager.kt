@@ -1,0 +1,305 @@
+package com.example.data
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
+import com.example.ModawenApplication
+import com.example.model.AppSettingsEntity
+import com.example.model.SyncFrequency
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class BackupFileEntry(
+  val file: File,
+  val name: String,
+  val sizeBytes: Long,
+  val modifiedAt: Long,
+  val isRestorePoint: Boolean = false,
+)
+
+/**
+ * مدير النسخ الاحتياطي والاسترجاع المحلي ومزامنة Google Drive لقاعدة بيانات Room:
+ * - تفريغ سجل WAL قبل النسخ لضمان سلامة قاعدة البيانات
+ * - إنشاء نقاط استرجاع تلقائية قبل أي عملية استرجاع أو إغلاق سنوي
+ * - التصدير والاستيراد عبر Storage Access Framework بدون أذونات تخزين عريضة
+ * - مشاركة النسخة الاحتياطية مع Google Drive وإدارة جدول المزامنة اليومي/الشهري
+ */
+object DatabaseBackupManager {
+
+  private const val BACKUPS_DIR = "backups"
+  private const val RESTORE_POINTS_DIR = "restore_points"
+  private const val DRIVE_SYNC_DIR = "drive_sync"
+  private const val SQLITE_HEADER = "SQLite format 3\u0000"
+  private const val MAX_RESTORE_POINTS = 15
+
+  fun checkpointDatabase(database: ModawenDatabase) {
+    runCatching {
+      database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+        cursor.moveToFirst()
+      }
+    }
+  }
+
+  fun createLocalBackup(
+    context: Context,
+    database: ModawenDatabase,
+    prefix: String = "modawen_backup",
+  ): BackupFileEntry {
+    checkpointDatabase(database)
+    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+    val backupsDir = File(context.filesDir, BACKUPS_DIR).apply { mkdirs() }
+    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val targetFile = File(backupsDir, "${prefix}_$stamp.db")
+    if (dbFile.exists()) {
+      dbFile.copyTo(targetFile, overwrite = true)
+    } else {
+      targetFile.createNewFile()
+    }
+    return BackupFileEntry(
+      file = targetFile,
+      name = targetFile.name,
+      sizeBytes = targetFile.length(),
+      modifiedAt = targetFile.lastModified(),
+      isRestorePoint = false,
+    )
+  }
+
+  fun createRestorePoint(
+    context: Context,
+    database: ModawenDatabase,
+    reason: String = "auto",
+  ): BackupFileEntry {
+    checkpointDatabase(database)
+    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+    val restoreDir = File(context.filesDir, RESTORE_POINTS_DIR).apply { mkdirs() }
+    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val targetFile = File(restoreDir, "restore_${reason}_$stamp.db")
+    if (dbFile.exists()) {
+      dbFile.copyTo(targetFile, overwrite = true)
+    } else {
+      targetFile.createNewFile()
+    }
+    pruneOldFiles(restoreDir, MAX_RESTORE_POINTS)
+    return BackupFileEntry(
+      file = targetFile,
+      name = targetFile.name,
+      sizeBytes = targetFile.length(),
+      modifiedAt = targetFile.lastModified(),
+      isRestorePoint = true,
+    )
+  }
+
+  fun listLocalBackups(context: Context): List<BackupFileEntry> {
+    val dir = File(context.filesDir, BACKUPS_DIR)
+    return dir.listFiles()
+      ?.filter { it.isFile }
+      ?.sortedByDescending { it.lastModified() }
+      ?.map {
+        BackupFileEntry(
+          file = it,
+          name = it.name,
+          sizeBytes = it.length(),
+          modifiedAt = it.lastModified(),
+          isRestorePoint = false,
+        )
+      }.orEmpty()
+  }
+
+  fun listRestorePoints(context: Context): List<BackupFileEntry> {
+    val dir = File(context.filesDir, RESTORE_POINTS_DIR)
+    return dir.listFiles()
+      ?.filter { it.isFile }
+      ?.sortedByDescending { it.lastModified() }
+      ?.map {
+        BackupFileEntry(
+          file = it,
+          name = it.name,
+          sizeBytes = it.length(),
+          modifiedAt = it.lastModified(),
+          isRestorePoint = true,
+        )
+      }.orEmpty()
+  }
+
+  fun deleteBackupFile(file: File): Boolean {
+    return file.exists() && file.delete()
+  }
+
+  fun exportBackupToUri(
+    context: Context,
+    database: ModawenDatabase,
+    targetUri: Uri,
+  ) {
+    checkpointDatabase(database)
+    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+    if (!dbFile.exists()) {
+      throw IllegalStateException("ملف قاعدة البيانات غير موجود حالياً")
+    }
+    context.contentResolver.openOutputStream(targetUri)?.use { output ->
+      dbFile.inputStream().use { input ->
+        input.copyTo(output)
+      }
+    } ?: throw IllegalStateException("تعذر فتح مسار الحفظ المحدد")
+  }
+
+  fun restoreFromFile(
+    context: Context,
+    database: ModawenDatabase,
+    sourceFile: File,
+    createUndoSnapshot: Boolean = true,
+  ) {
+    require(sourceFile.exists() && sourceFile.length() >= 16) {
+      "ملف النسخة الاحتياطية غير صالح أو فارغ"
+    }
+    require(isValidSqliteFile(sourceFile)) {
+      "الملف المحدد ليس قاعدة بيانات صالحة لتطبيق مدونة الكامل"
+    }
+
+    if (createUndoSnapshot) {
+      createRestorePoint(context, database, reason = "pre_restore")
+    }
+
+    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+    dbFile.parentFile?.mkdirs()
+
+    ModawenDatabase.closeAndReset()
+
+    File("${dbFile.absolutePath}-wal").delete()
+    File("${dbFile.absolutePath}-shm").delete()
+    sourceFile.copyTo(dbFile, overwrite = true)
+
+    (context.applicationContext as? ModawenApplication)?.reinitializeDatabase()
+  }
+
+  fun restoreFromContentUri(
+    context: Context,
+    database: ModawenDatabase,
+    sourceUri: Uri,
+  ) {
+    val tempFile = File(context.cacheDir, "pending_restore_${System.currentTimeMillis()}.db")
+    try {
+      context.contentResolver.openInputStream(sourceUri)?.use { input ->
+        tempFile.outputStream().use { output ->
+          input.copyTo(output)
+        }
+      } ?: throw IllegalStateException("تعذر قراءة الملف المحدد")
+
+      restoreFromFile(context, database, tempFile, createUndoSnapshot = true)
+    } finally {
+      tempFile.delete()
+    }
+  }
+
+  fun createDriveSyncSnapshot(
+    context: Context,
+    database: ModawenDatabase,
+    frequency: SyncFrequency,
+  ): BackupFileEntry {
+    checkpointDatabase(database)
+    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+    val syncDir = File(context.filesDir, DRIVE_SYNC_DIR).apply { mkdirs() }
+    val pattern = if (frequency == SyncFrequency.MONTHLY) "yyyy_MM" else "yyyy_MM_dd"
+    val stamp = SimpleDateFormat(pattern, Locale.US).format(Date())
+    val fileName = "modawen_drive_$stamp.db"
+    val targetFile = File(syncDir, fileName)
+    if (dbFile.exists()) {
+      dbFile.copyTo(targetFile, overwrite = true)
+    } else {
+      targetFile.createNewFile()
+    }
+    return BackupFileEntry(
+      file = targetFile,
+      name = targetFile.name,
+      sizeBytes = targetFile.length(),
+      modifiedAt = targetFile.lastModified(),
+      isRestorePoint = false,
+    )
+  }
+
+  fun shareBackupFile(
+    context: Context,
+    file: File,
+    preferGoogleDrive: Boolean = false,
+  ) {
+    val authority = "${context.packageName}.fileprovider"
+    val uri = FileProvider.getUriForFile(context, authority, file)
+    val baseIntent = Intent(Intent.ACTION_SEND).apply {
+      type = "application/octet-stream"
+      putExtra(Intent.EXTRA_STREAM, uri)
+      putExtra(Intent.EXTRA_SUBJECT, file.name)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    if (preferGoogleDrive && isPackageInstalled(context, "com.google.android.apps.docs")) {
+      val driveIntent = Intent(baseIntent).apply {
+        setPackage("com.google.android.apps.docs")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      runCatching {
+        context.startActivity(driveIntent)
+        return
+      }
+    }
+
+    val chooser = Intent.createChooser(
+      baseIntent,
+      if (preferGoogleDrive) "حفظ النسخة الاحتياطية على جوجل درايف" else "مشاركة النسخة الاحتياطية",
+    ).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
+  }
+
+  fun shouldRunDailyAutoBackup(settings: AppSettingsEntity, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    if (!settings.isAutoLocalBackupEnabled && !settings.isDriveSyncEnabled) return false
+    val lastRun = settings.lastAutoLocalBackupAt ?: settings.lastDriveSyncAt ?: return true
+    val todayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+    val lastDay = todayFmt.format(Date(lastRun))
+    val currentDay = todayFmt.format(Date(nowMillis))
+    return lastDay != currentDay
+  }
+
+  fun restartAppAfterRestore(context: Context) {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    }
+    if (launchIntent != null) {
+      context.startActivity(launchIntent)
+    }
+  }
+
+  fun isValidSqliteFile(file: File): Boolean {
+    if (!file.exists() || file.length() < 16) return false
+    return runCatching {
+      file.inputStream().use { input ->
+        val header = ByteArray(16)
+        val read = input.read(header)
+        read == 16 && String(header, Charsets.US_ASCII) == SQLITE_HEADER
+      }
+    }.getOrDefault(false)
+  }
+
+  private fun pruneOldFiles(dir: File, keepCount: Int) {
+    val files = dir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+    if (files.size > keepCount) {
+      files.drop(keepCount).forEach { it.delete() }
+    }
+  }
+
+  private fun isPackageInstalled(context: Context, packageName: String): Boolean {
+    return runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(packageName, 0)
+      }
+      true
+    }.getOrDefault(false)
+  }
+}

@@ -1,0 +1,1038 @@
+package com.example.ui
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.core.net.toUri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AttachMoney
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.model.AccountEntity
+import com.example.model.AccountSummary
+import com.example.model.CurrencyEntity
+import com.example.model.TransactionEntity
+import com.example.model.TransactionType
+import com.example.model.TransactionWithBalance
+import com.example.ui.components.ReportsDialog
+import com.example.ui.components.TransactionFormDialog
+import com.example.ui.theme.CreditGreen
+import com.example.ui.theme.CreditGreenSoft
+import com.example.ui.theme.DebitRed
+import com.example.ui.theme.DebitRedSoft
+import com.example.ui.theme.ModawenBlue
+import com.example.ui.theme.ModawenBlueDark
+import com.example.ui.theme.ModawenFooterSurface
+import com.example.viewmodel.AccountDetailsUiData
+import com.example.viewmodel.AccountDetailsViewModel
+import com.example.viewmodel.UiState
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.min
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AccountDetailsScreen(
+  viewModel: AccountDetailsViewModel,
+  onBack: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  BackHandler(onBack = onBack)
+
+  val context = LocalContext.current
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+  val snackbarHostState = remember { SnackbarHostState() }
+
+  var isSearchVisible by remember { mutableStateOf(false) }
+  var showOverflowMenu by remember { mutableStateOf(false) }
+  var showAddTransactionDialog by remember { mutableStateOf(false) }
+  var editingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
+  var showEditCeilingDialog by remember { mutableStateOf(false) }
+  var showStatementReportDialog by remember { mutableStateOf(false) }
+  var showCurrencyPicker by remember { mutableStateOf(false) }
+
+  LaunchedEffect(statusMessage) {
+    statusMessage?.let { msg ->
+      snackbarHostState.showSnackbar(msg)
+      viewModel.clearStatusMessage()
+    }
+  }
+
+  val successData = (uiState as? UiState.Success)?.data
+
+  Scaffold(
+    modifier = modifier.fillMaxSize(),
+    contentWindowInsets = WindowInsets.safeDrawing,
+    containerColor = MaterialTheme.colorScheme.background,
+    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    topBar = {
+      TopAppBar(
+        navigationIcon = {
+          IconButton(
+            onClick = onBack,
+            modifier = Modifier.testTag("details_back_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+              contentDescription = stringResource(R.string.navigate_back_desc),
+            )
+          }
+        },
+        title = {
+          Text(
+            text = successData?.accountSummary?.name ?: "كشف الحساب",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+          containerColor = ModawenBlue,
+          titleContentColor = Color.White,
+          navigationIconContentColor = Color.White,
+          actionIconContentColor = Color.White,
+        ),
+        actions = {
+          IconButton(
+            onClick = {
+              isSearchVisible = !isSearchVisible
+              if (!isSearchVisible) viewModel.onSearchQueryChange("")
+            },
+            modifier = Modifier.testTag("details_search_button"),
+          ) {
+            Icon(
+              imageVector = if (isSearchVisible) Icons.Default.Close else Icons.Default.Search,
+              contentDescription = "بحث في العمليات",
+            )
+          }
+
+          IconButton(
+            onClick = { showStatementReportDialog = true },
+            modifier = Modifier.testTag("details_report_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.PictureAsPdf,
+              contentDescription = stringResource(R.string.export_reports_desc),
+            )
+          }
+
+          Box {
+            IconButton(
+              onClick = { showOverflowMenu = true },
+              modifier = Modifier.testTag("details_overflow_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = stringResource(R.string.more_options_desc),
+              )
+            }
+            DropdownMenu(
+              expanded = showOverflowMenu,
+              onDismissRequest = { showOverflowMenu = false },
+            ) {
+              DropdownMenuItem(
+                text = { Text("تحديث سقف الحساب") },
+                onClick = {
+                  showOverflowMenu = false
+                  showEditCeilingDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("الإنتقال السريع للعملات") },
+                onClick = {
+                  showOverflowMenu = false
+                  showCurrencyPicker = true
+                },
+              )
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    if (successData?.showTimeInRows == true) "إخفاء الوقت في العمليات"
+                    else "إظهار الوقت في العمليات"
+                  )
+                },
+                onClick = {
+                  showOverflowMenu = false
+                  viewModel.toggleShowTime()
+                },
+              )
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    if (successData?.sortDescending == true) "ترتيب من الأقدم للأحدث"
+                    else "ترتيب من الأحدث للأقدم"
+                  )
+                },
+                onClick = {
+                  showOverflowMenu = false
+                  viewModel.toggleSortOrder()
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("إصدار تقرير كشف الحساب") },
+                onClick = {
+                  showOverflowMenu = false
+                  showStatementReportDialog = true
+                },
+              )
+            }
+          }
+        },
+      )
+    },
+    bottomBar = {
+      if (successData != null) {
+        AccountDetailsBottomBar(
+          summary = successData.accountSummary,
+          creditLabel = successData.appSettings.creditLabel,
+          debitLabel = successData.appSettings.debitLabel,
+          onAddTransactionClick = { showAddTransactionDialog = true },
+        )
+      }
+    },
+  ) { innerPadding ->
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      when (val state = uiState) {
+        is UiState.Loading -> {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+          }
+        }
+        is UiState.Error -> {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(24.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(text = state.message, color = DebitRed)
+          }
+        }
+        is UiState.Success -> {
+          val data = state.data
+          AccountDetailsBody(
+            data = data,
+            isSearchVisible = isSearchVisible,
+            onSearchQueryChange = viewModel::onSearchQueryChange,
+            onCallClick = { phone ->
+              val intent = Intent(Intent.ACTION_DIAL, "tel:$phone".toUri())
+              context.startActivity(intent)
+            },
+            onSendBalanceMessage = {
+              viewModel.sendBalanceNotification(context)
+            },
+            onCurrencySwitchClick = { showCurrencyPicker = true },
+            onToggleSortOrder = viewModel::toggleSortOrder,
+            onToggleCreditCeiling = viewModel::toggleCreditCeiling,
+            onToggleDebitCeiling = viewModel::toggleDebitCeiling,
+            onEditCeilingsClick = { showEditCeilingDialog = true },
+            onTransactionClick = { tx -> editingTransaction = tx },
+            onAddTransactionClick = { showAddTransactionDialog = true },
+            modifier = Modifier
+              .fillMaxSize()
+              .widthIn(max = 650.dp),
+          )
+
+          if (showAddTransactionDialog) {
+            TransactionFormDialog(
+              accountName = data.accountSummary.name,
+              currencies = data.currencies,
+              defaultCurrencyId = data.selectedCurrencyId ?: data.accountSummary.currencyId,
+              creditLabel = data.appSettings.creditLabel,
+              debitLabel = data.appSettings.debitLabel,
+              defaultType = data.appSettings.defaultTransactionType,
+              showAmountInWords = data.appSettings.showAmountInWords,
+              onDismiss = { showAddTransactionDialog = false },
+              onSaveAndExit = { curId, amount, type, timestamp, details, attachmentUri ->
+                viewModel.addTransaction(curId, amount, type, timestamp, details, attachmentUri)
+                showAddTransactionDialog = false
+              },
+              onSaveAndAddAnother = { curId, amount, type, timestamp, details, attachmentUri ->
+                viewModel.addTransaction(curId, amount, type, timestamp, details, attachmentUri)
+              },
+            )
+          }
+
+          editingTransaction?.let { tx ->
+            TransactionFormDialog(
+              accountName = data.accountSummary.name,
+              currencies = data.currencies,
+              defaultCurrencyId = tx.currencyId,
+              creditLabel = data.appSettings.creditLabel,
+              debitLabel = data.appSettings.debitLabel,
+              defaultType = tx.type,
+              showAmountInWords = data.appSettings.showAmountInWords,
+              existingTransaction = tx,
+              onDismiss = { editingTransaction = null },
+              onSaveAndExit = { curId, amount, type, timestamp, details, attachmentUri ->
+                viewModel.updateTransaction(
+                  existing = tx,
+                  currencyId = curId,
+                  amount = amount,
+                  type = type,
+                  timestamp = timestamp,
+                  details = details,
+                  attachmentUri = attachmentUri,
+                )
+                editingTransaction = null
+              },
+              onDelete = { toDelete ->
+                viewModel.deleteTransaction(toDelete)
+                editingTransaction = null
+              },
+            )
+          }
+
+          if (showEditCeilingDialog) {
+            EditCeilingsDialog(
+              account = data.accountEntity,
+              creditLabel = data.appSettings.creditLabel,
+              debitLabel = data.appSettings.debitLabel,
+              onDismiss = { showEditCeilingDialog = false },
+              onSave = { creditCeiling, debitCeiling ->
+                viewModel.updateCeilings(creditCeiling, debitCeiling)
+                showEditCeilingDialog = false
+              },
+            )
+          }
+
+          if (showStatementReportDialog) {
+            ReportsDialog(
+              isAccountLevel = true,
+              onDismiss = { showStatementReportDialog = false },
+              onExport = { format, request ->
+                viewModel.exportAccountStatement(context, format, request)
+              },
+            )
+          }
+
+          if (showCurrencyPicker) {
+            CurrencyQuickSwitchDialog(
+              currencies = data.currencies,
+              selectedCurrencyId = data.selectedCurrencyId,
+              onDismiss = { showCurrencyPicker = false },
+              onSelect = { curId ->
+                viewModel.selectCurrencyFilter(curId)
+                showCurrencyPicker = false
+              },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AccountDetailsBody(
+  data: AccountDetailsUiData,
+  isSearchVisible: Boolean,
+  onSearchQueryChange: (String) -> Unit,
+  onCallClick: (String) -> Unit,
+  onSendBalanceMessage: () -> Unit,
+  onCurrencySwitchClick: () -> Unit,
+  onToggleSortOrder: () -> Unit,
+  onToggleCreditCeiling: (Boolean) -> Unit,
+  onToggleDebitCeiling: (Boolean) -> Unit,
+  onEditCeilingsClick: () -> Unit,
+  onTransactionClick: (TransactionEntity) -> Unit,
+  onAddTransactionClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val summary = data.accountSummary
+  val entity = data.accountEntity
+
+  Column(modifier = modifier) {
+    // ترويسة الهاتف والإجراءات السريعة
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      // الهاتف وزر الاتصال المباشر
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (summary.phoneNumber.isNotBlank()) {
+          IconButton(
+            onClick = { onCallClick(summary.phoneNumber) },
+            modifier = Modifier
+              .size(44.dp)
+              .clip(CircleShape)
+              .background(Color.White)
+              .testTag("call_account_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.Call,
+              contentDescription = stringResource(R.string.call_account_desc),
+              tint = ModawenBlue,
+            )
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = summary.phoneNumber,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+        } else {
+          Text(
+            text = "${summary.categoryName} • ${summary.currencyName}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      // شريط الأيقونات السريعة
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+          horizontalArrangement = Arrangement.spacedBy(2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          IconButton(
+            onClick = onCurrencySwitchClick,
+            modifier = Modifier.size(40.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.AttachMoney,
+              contentDescription = "تبديل العملة",
+              tint = ModawenBlue,
+            )
+          }
+          IconButton(
+            onClick = onSendBalanceMessage,
+            modifier = Modifier.size(40.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.Chat,
+              contentDescription = "إرسال إشعار الرصيد",
+              tint = ModawenBlue,
+            )
+          }
+          IconButton(
+            onClick = onToggleSortOrder,
+            modifier = Modifier.size(40.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Default.SwapHoriz,
+              contentDescription = "عكس ترتيب العمليات",
+              tint = ModawenBlue,
+            )
+          }
+        }
+      }
+    }
+
+    AnimatedVisibility(visible = isSearchVisible) {
+      OutlinedTextField(
+        value = data.searchQuery,
+        onValueChange = onSearchQueryChange,
+        placeholder = { Text("ابحث في التفاصيل أو المبلغ…") },
+        singleLine = true,
+        leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 4.dp)
+          .testTag("details_search_input"),
+      )
+    }
+
+    // بطاقة سقف الحساب (له / عليه) مع النسب المئوية ومفاتيح التفعيل
+    AccountCeilingCard(
+      summary = summary,
+      entity = entity,
+      creditLabel = data.appSettings.creditLabel,
+      debitLabel = data.appSettings.debitLabel,
+      onToggleCreditCeiling = onToggleCreditCeiling,
+      onToggleDebitCeiling = onToggleDebitCeiling,
+      onEditClick = onEditCeilingsClick,
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+    )
+
+    Spacer(modifier = Modifier.height(6.dp))
+
+    // ترويسة جدول العمليات: التاريخ | المبلغ | التفاصيل | الرصيد
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      LedgerHeaderCell(text = stringResource(R.string.col_date), modifier = Modifier.weight(1.05f))
+      LedgerHeaderCell(text = stringResource(R.string.col_amount), modifier = Modifier.weight(0.9f))
+      LedgerHeaderCell(text = stringResource(R.string.col_details), modifier = Modifier.weight(1.25f))
+      LedgerHeaderCell(text = stringResource(R.string.col_balance), modifier = Modifier.weight(0.95f))
+    }
+
+    Spacer(modifier = Modifier.height(4.dp))
+
+    if (data.transactions.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(24.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          Text(
+            text = stringResource(R.string.empty_transactions_message),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Button(
+            onClick = onAddTransactionClick,
+            colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+          ) {
+            Icon(imageVector = Icons.Default.Add, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.add_transaction_action))
+          }
+        }
+      }
+    } else {
+      LazyColumn(
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+          .fillMaxSize()
+          .testTag("transactions_ledger_list"),
+      ) {
+        items(items = data.transactions, key = { it.transaction.id }) { row ->
+          LedgerTransactionRow(
+            row = row,
+            showTime = data.showTimeInRows,
+            onClick = { onTransactionClick(row.transaction) },
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AccountCeilingCard(
+  summary: AccountSummary,
+  entity: AccountEntity,
+  creditLabel: String,
+  debitLabel: String,
+  onToggleCreditCeiling: (Boolean) -> Unit,
+  onToggleDebitCeiling: (Boolean) -> Unit,
+  onEditClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val creditPercent = if (
+    entity.isCreditCeilingEnabled && entity.creditCeiling > 0.0 && summary.netBalance > 0.0
+  ) {
+    min(100, ((summary.netBalance / entity.creditCeiling) * 100).toInt())
+  } else 0
+
+  val debitPercent = if (
+    entity.isDebitCeilingEnabled && entity.debitCeiling > 0.0 && summary.netBalance < 0.0
+  ) {
+    min(100, ((abs(summary.netBalance) / entity.debitCeiling) * 100).toInt())
+  } else 0
+
+  Card(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    modifier = modifier
+      .fillMaxWidth()
+      .clickable(onClick = onEditClick)
+      .testTag("account_ceiling_card"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      // سقف الحساب: له
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "${stringResource(R.string.account_ceiling_label)} ",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+          )
+          Text(
+            text = creditLabel,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = CreditGreen,
+          )
+        }
+        Text(
+          text = "( ${formatMoney(entity.creditCeiling)} )  $creditPercent%",
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Switch(
+          checked = entity.isCreditCeilingEnabled,
+          onCheckedChange = onToggleCreditCeiling,
+          colors = SwitchDefaults.colors(checkedTrackColor = CreditGreen),
+          modifier = Modifier.testTag("credit_ceiling_switch"),
+        )
+      }
+
+      // سقف الحساب: عليه
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "${stringResource(R.string.account_ceiling_label)} ",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+          )
+          Text(
+            text = debitLabel,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = DebitRed,
+          )
+        }
+        Text(
+          text = "( ${formatMoney(entity.debitCeiling)} )  $debitPercent%",
+          style = MaterialTheme.typography.bodyLarge,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Switch(
+          checked = entity.isDebitCeilingEnabled,
+          onCheckedChange = onToggleDebitCeiling,
+          colors = SwitchDefaults.colors(checkedTrackColor = DebitRed),
+          modifier = Modifier.testTag("debit_ceiling_switch"),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LedgerHeaderCell(text: String, modifier: Modifier = Modifier) {
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = modifier
+      .clip(RoundedCornerShape(6.dp))
+      .background(ModawenBlueDark)
+      .padding(vertical = 7.dp, horizontal = 4.dp),
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelLarge,
+      fontWeight = FontWeight.Bold,
+      color = Color.White,
+      maxLines = 1,
+    )
+  }
+}
+
+@Composable
+private fun LedgerTransactionRow(
+  row: TransactionWithBalance,
+  showTime: Boolean,
+  onClick: () -> Unit,
+) {
+  val tx = row.transaction
+  val pattern = if (showTime) "yyyy-MM-dd\nHH:mm" else "yyyy-MM-dd"
+  val dateStr = remember(tx.timestamp, showTime) {
+    SimpleDateFormat(pattern, Locale.US).format(Date(tx.timestamp))
+  }
+
+  val amountBg = if (tx.type == TransactionType.CREDIT) CreditGreenSoft else DebitRedSoft
+  val balanceBg = when {
+    row.runningBalance > 0.0 -> CreditGreenSoft
+    row.runningBalance < 0.0 -> DebitRedSoft
+    else -> MaterialTheme.colorScheme.surfaceVariant
+  }
+
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(IntrinsicSize.Min)
+      .clip(RoundedCornerShape(6.dp))
+      .clickable(onClick = onClick)
+      .testTag("ledger_row_${tx.id}"),
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    // التاريخ
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .weight(1.05f)
+        .fillMaxHeight()
+        .clip(RoundedCornerShape(6.dp))
+        .background(MaterialTheme.colorScheme.surface)
+        .padding(horizontal = 4.dp, vertical = 10.dp),
+    ) {
+      Text(
+        text = dateStr,
+        style = MaterialTheme.typography.labelMedium,
+        textAlign = TextAlign.Center,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+
+    // المبلغ (أخضر للقبض/له، أحمر للصرف/عليه)
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .weight(0.9f)
+        .fillMaxHeight()
+        .clip(RoundedCornerShape(6.dp))
+        .background(amountBg)
+        .padding(horizontal = 4.dp, vertical = 10.dp),
+    ) {
+      Text(
+        text = formatMoney(tx.amount),
+        style = MaterialTheme.typography.bodyLarge,
+        fontWeight = FontWeight.Bold,
+        color = Color.Black,
+        textAlign = TextAlign.Center,
+      )
+    }
+
+    // التفاصيل
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .weight(1.25f)
+        .fillMaxHeight()
+        .clip(RoundedCornerShape(6.dp))
+        .background(MaterialTheme.colorScheme.surface)
+        .padding(horizontal = 6.dp, vertical = 10.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        if (tx.attachmentUri != null) {
+          Icon(
+            imageVector = Icons.Default.AttachFile,
+            contentDescription = "مرفق",
+            tint = ModawenBlue,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(2.dp))
+        }
+        Text(
+          text = tx.details.ifBlank { "-" },
+          style = MaterialTheme.typography.bodyMedium,
+          textAlign = TextAlign.Center,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+    }
+
+    // الرصيد التراكمي
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .weight(0.95f)
+        .fillMaxHeight()
+        .clip(RoundedCornerShape(6.dp))
+        .background(balanceBg)
+        .padding(horizontal = 4.dp, vertical = 10.dp),
+    ) {
+      Text(
+        text = formatMoney(abs(row.runningBalance)),
+        style = MaterialTheme.typography.bodyLarge,
+        fontWeight = FontWeight.Bold,
+        color = Color.Black,
+        textAlign = TextAlign.Center,
+      )
+    }
+  }
+}
+
+@Composable
+private fun AccountDetailsBottomBar(
+  summary: AccountSummary,
+  creditLabel: String,
+  debitLabel: String,
+  onAddTransactionClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .navigationBarsPadding()
+      .padding(horizontal = 10.dp, vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(14.dp),
+      color = ModawenFooterSurface,
+      tonalElevation = 2.dp,
+      modifier = Modifier
+        .weight(1f)
+        .testTag("details_bottom_summary"),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+          Text(
+            text = "$debitLabel: ${formatMoney(summary.totalDebit)}",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = DebitRed,
+          )
+          Text(
+            text = "$creditLabel: ${formatMoney(summary.totalCredit)}",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = CreditGreen,
+          )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        val netText = when {
+          summary.netBalance > 0.0 -> stringResource(
+            R.string.net_balance_credit,
+            formatMoney(summary.netBalance),
+            summary.currencyName,
+          )
+          summary.netBalance < 0.0 -> stringResource(
+            R.string.net_balance_debit,
+            formatMoney(abs(summary.netBalance)),
+            summary.currencyName,
+          )
+          else -> stringResource(R.string.net_balance_zero, summary.currencyName)
+        }
+        Text(
+          text = netText,
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = when {
+            summary.netBalance > 0.0 -> CreditGreen
+            summary.netBalance < 0.0 -> DebitRed
+            else -> MaterialTheme.colorScheme.onSurface
+          },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+
+    FloatingActionButton(
+      onClick = onAddTransactionClick,
+      containerColor = ModawenBlue,
+      contentColor = Color.White,
+      modifier = Modifier.testTag("details_add_tx_fab"),
+    ) {
+      Icon(
+        imageVector = Icons.Default.NoteAdd,
+        contentDescription = stringResource(R.string.add_transaction_action),
+      )
+    }
+  }
+}
+
+@Composable
+private fun EditCeilingsDialog(
+  account: AccountEntity,
+  creditLabel: String,
+  debitLabel: String,
+  onDismiss: () -> Unit,
+  onSave: (creditCeiling: Double, debitCeiling: Double) -> Unit,
+) {
+  var creditText by remember { mutableStateOf(account.creditCeiling.toString()) }
+  var debitText by remember { mutableStateOf(account.debitCeiling.toString()) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("تحديث سقف الحساب") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+          value = creditText,
+          onValueChange = { creditText = it },
+          label = { Text("سقف الحساب ($creditLabel)") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = debitText,
+          onValueChange = { debitText = it },
+          label = { Text("سقف الحساب ($debitLabel)") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          onSave(
+            creditText.toDoubleOrNull() ?: 0.0,
+            debitText.toDoubleOrNull() ?: 0.0,
+          )
+        },
+        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+      ) {
+        Text("حفظ")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("إلغاء") }
+    },
+  )
+}
+
+@Composable
+private fun CurrencyQuickSwitchDialog(
+  currencies: List<CurrencyEntity>,
+  selectedCurrencyId: Long?,
+  onDismiss: () -> Unit,
+  onSelect: (Long?) -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("الإنتقال السريع للعملات") },
+    text = {
+      Column {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelect(null) }
+            .padding(vertical = 6.dp),
+        ) {
+          RadioButton(selected = selectedCurrencyId == null, onClick = { onSelect(null) })
+          Text("عملة الحساب الأساسية")
+        }
+        currencies.forEach { cur ->
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onSelect(cur.id) }
+              .padding(vertical = 6.dp),
+          ) {
+            RadioButton(selected = selectedCurrencyId == cur.id, onClick = { onSelect(cur.id) })
+            Text(cur.name)
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("إغلاق") }
+    },
+  )
+}
+
+private fun formatMoney(value: Double): String {
+  return NumberFormat.getNumberInstance(Locale.US).apply {
+    maximumFractionDigits = 2
+    minimumFractionDigits = 0
+  }.format(value)
+}

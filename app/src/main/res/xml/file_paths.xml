@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="exports" path="exports/" />
+    <files-path name="backups" path="backups/" />
+    <files-path name="restore_points" path="restore_points/" />
+    <files-path name="drive_sync" path="drive_sync/" />
+</paths>
