@@ -317,6 +317,39 @@ class AccountDetailsViewModel(
     }
   }
 
+  fun updateAccountInfo(
+    name: String,
+    phoneNumber: String,
+    categoryId: Long,
+    currencyId: Long,
+  ) {
+    val cleanName = name.trim()
+    if (cleanName.isEmpty()) return
+    viewModelScope.launch {
+      val updated = withContext(Dispatchers.IO) {
+        accountRepository.updateAccountInfo(
+          accountId = accountId,
+          name = cleanName,
+          phoneNumber = phoneNumber,
+          categoryId = categoryId,
+          currencyId = currencyId,
+        )
+      }
+      if (updated) {
+        _statusMessage.value = "تم تحديث بيانات الحساب بنجاح"
+      }
+    }
+  }
+
+  fun deleteCurrentAccount(onDeleted: () -> Unit) {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        accountRepository.deleteAccountById(accountId)
+      }
+      onDeleted()
+    }
+  }
+
   fun sendBalanceNotification(context: Context) {
     val data = (uiState.value as? UiState.Success)?.data ?: return
     val channel = data.globalAutoRule?.channel?.takeIf { it != AutoMessageChannel.NONE }

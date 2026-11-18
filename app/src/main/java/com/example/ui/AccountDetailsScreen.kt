@@ -96,6 +96,8 @@ import com.example.model.CurrencyEntity
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
 import com.example.model.TransactionWithBalance
+import com.example.ui.components.ConfirmDeleteAccountDialog
+import com.example.ui.components.EditAccountDialog
 import com.example.ui.components.ReportsDialog
 import com.example.ui.components.TransactionFormDialog
 import com.example.ui.theme.CreditGreen
@@ -134,6 +136,8 @@ fun AccountDetailsScreen(
   var showAddTransactionDialog by remember { mutableStateOf(false) }
   var editingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
   var showEditCeilingDialog by remember { mutableStateOf(false) }
+  var showEditAccountDialog by remember { mutableStateOf(false) }
+  var showDeleteAccountDialog by remember { mutableStateOf(false) }
   var showStatementReportDialog by remember { mutableStateOf(false) }
   var showCurrencyPicker by remember { mutableStateOf(false) }
 
@@ -218,6 +222,13 @@ fun AccountDetailsScreen(
               onDismissRequest = { showOverflowMenu = false },
             ) {
               DropdownMenuItem(
+                text = { Text("تعديل بيانات العميل") },
+                onClick = {
+                  showOverflowMenu = false
+                  showEditAccountDialog = true
+                },
+              )
+              DropdownMenuItem(
                 text = { Text("تحديث سقف الحساب") },
                 onClick = {
                   showOverflowMenu = false
@@ -260,6 +271,13 @@ fun AccountDetailsScreen(
                 onClick = {
                   showOverflowMenu = false
                   showStatementReportDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("حذف الحساب نهائياً", color = DebitRed, fontWeight = FontWeight.Bold) },
+                onClick = {
+                  showOverflowMenu = false
+                  showDeleteAccountDialog = true
                 },
               )
             }
@@ -428,6 +446,38 @@ fun AccountDetailsScreen(
                 viewModel.selectCurrencyFilter(curId)
                 showCurrencyPicker = false
               },
+            )
+          }
+
+          if (showEditAccountDialog) {
+            EditAccountDialog(
+              initialName = data.accountEntity.name,
+              initialPhone = data.accountEntity.phoneNumber,
+              initialCategoryId = data.accountEntity.categoryId,
+              initialCurrencyId = data.accountEntity.currencyId,
+              currencies = data.currencies,
+              onDismiss = { showEditAccountDialog = false },
+              onSave = { newName, newPhone, newCatId, newCurId ->
+                viewModel.updateAccountInfo(
+                  name = newName,
+                  phoneNumber = newPhone,
+                  categoryId = newCatId,
+                  currencyId = newCurId,
+                )
+                showEditAccountDialog = false
+              },
+            )
+          }
+
+          if (showDeleteAccountDialog) {
+            ConfirmDeleteAccountDialog(
+              accountName = data.accountSummary.name,
+              transactionCount = data.accountSummary.transactionCount,
+              onConfirm = {
+                showDeleteAccountDialog = false
+                viewModel.deleteCurrentAccount(onDeleted = onBack)
+              },
+              onDismiss = { showDeleteAccountDialog = false },
             )
           }
         }

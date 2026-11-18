@@ -7,7 +7,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.ModawenApplication
 import com.example.data.AppSecurityManager
+import com.example.data.AutoBackupPreferences
 import com.example.data.AutoBackupScheduler
+import com.example.data.BackupExecutionCoordinator
 import com.example.data.BackupFileEntry
 import com.example.data.DatabaseBackupManager
 import com.example.data.MessageDispatcher
@@ -333,6 +335,49 @@ class MainViewModel(
         )
       )
       _statusMessage.value = "تم إضافة الحساب «${name.trim()}» بنجاح"
+    }
+  }
+
+  fun updateAccountDetails(
+    accountId: Long,
+    name: String,
+    phoneNumber: String,
+    categoryId: Long,
+    currencyId: Long,
+  ) {
+    val cleanName = name.trim()
+    if (cleanName.isEmpty()) return
+    viewModelScope.launch {
+      val updated = withContext(Dispatchers.IO) {
+        accountRepository.updateAccountInfo(
+          accountId = accountId,
+          name = cleanName,
+          phoneNumber = phoneNumber,
+          categoryId = categoryId,
+          currencyId = currencyId,
+        )
+      }
+      _statusMessage.value = if (updated) {
+        "تم تحديث بيانات حساب «$cleanName» بنجاح"
+      } else {
+        "تعذر العثور على الحساب المطلوب"
+      }
+    }
+  }
+
+  fun deleteAccount(accountId: Long, accountName: String) {
+    viewModelScope.launch {
+      val deleted = withContext(Dispatchers.IO) {
+        accountRepository.deleteAccountById(accountId)
+      }
+      if (_selectedAccountIdForDetails.value == accountId) {
+        _selectedAccountIdForDetails.value = null
+      }
+      _statusMessage.value = if (deleted > 0) {
+        "تم حذف حساب «$accountName» وجميع عملياته نهائياً"
+      } else {
+        "تعذر حذف الحساب"
+      }
     }
   }
 
@@ -728,12 +773,18 @@ class MainViewModel(
             database = app.database,
             frequency = current.driveSyncFrequency,
           )
+          val linkedFolder = AutoBackupPreferences.getLinkedFolderUri(context)
+          val mirrored = if (!linkedFolder.isNullOrBlank()) {
+            DatabaseBackupManager.mirrorBackupToSafTree(context, snapshot.file, linkedFolder)
+          } else {
+            false
+          }
           settingsRepository.saveAppSettings(
             current.copy(lastDriveSyncAt = snapshot.modifiedAt)
           )
-          snapshot
+          snapshot to mirrored
         }
-      }.onSuccess { snapshot ->
+      }.onSuccess { (snapshot, mirrored) ->
         if (shareWithDriveApp) {
           DatabaseBackupManager.shareBackupFile(
             context = context,
@@ -742,9 +793,35 @@ class MainViewModel(
           )
         }
         AppSecurityManager.playNotificationSoundIfEnabled(context, current.enableNotificationSound)
-        _statusMessage.value = "تم تجهيز وحفظ نسخة جوجل درايف (${snapshot.name})"
+        _statusMessage.value = if (mirrored) {
+          "تم حفظ نسخة جوجل درايف ومزامنتها في المجلد المرتبط (${snapshot.name})"
+        } else {
+          "تم تجهيز وحفظ نسخة جوجل درايف (${snapshot.name})"
+        }
       }.onFailure { err ->
         _statusMessage.value = "تعذر الحفظ على جوجل درايف: ${err.localizedMessage ?: "خطأ"}"
+      }
+    }
+  }
+
+  fun runBackgroundDriveSyncNow(context: Context) {
+    viewModelScope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          BackupExecutionCoordinator.executeScheduledBackup(
+            context = context.applicationContext,
+            forceDriveSync = true,
+          )
+        }
+      }.onSuccess { ok ->
+        if (ok) {
+          refreshBackupFiles(context)
+          _statusMessage.value = "تم تنفيذ النسخ الاحتياطي التلقائي والمزامنة بنجاح"
+        } else {
+          _statusMessage.value = "تعذر تشغيل النسخ الاحتياطي التلقائي"
+        }
+      }.onFailure { err ->
+        _statusMessage.value = "تعذر تنفيذ المزامنة: ${err.localizedMessage ?: "خطأ"}"
       }
     }
   }

@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -25,12 +28,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,8 +73,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.AutoBackupPreferences
 import com.example.data.AutoBackupScheduler
 import com.example.data.BackupFileEntry
 import com.example.data.DatabaseBackupManager
@@ -307,6 +316,32 @@ fun DriveSyncScreen(
   var showTimePickerDialog by remember { mutableStateOf(false) }
   var showRestorePointsDialog by remember { mutableStateOf(false) }
   var pendingRestoreFile by remember { mutableStateOf<BackupFileEntry?>(null) }
+  var linkedFolderLabel by remember { mutableStateOf(AutoBackupPreferences.getLinkedFolderLabel(context)) }
+
+  val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { /* يتم حفظ التفضيل بغض النظر عن قبول الإذن أو رفضه */ }
+
+  val requestNotificationPermissionIfNeeded: () -> Unit = {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    }
+  }
+
+  val syncFolderLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { treeUri: Uri? ->
+    if (treeUri != null) {
+      AutoBackupPreferences.saveLinkedFolderUri(context, treeUri)
+      linkedFolderLabel = AutoBackupPreferences.getLinkedFolderLabel(context)
+    }
+  }
 
   val driveImportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
@@ -318,6 +353,7 @@ fun DriveSyncScreen(
 
   LaunchedEffect(Unit) {
     viewModel.refreshBackupFiles(context)
+    linkedFolderLabel = AutoBackupPreferences.getLinkedFolderLabel(context)
   }
 
   DrawerDestinationScaffold(
@@ -447,6 +483,9 @@ fun DriveSyncScreen(
               Switch(
                 checked = settings.isDriveSyncEnabled,
                 onCheckedChange = { enabled ->
+                  if (enabled && settings.notifyOnDriveSync) {
+                    requestNotificationPermissionIfNeeded()
+                  }
                   onUpdateSettings { it.copy(isDriveSyncEnabled = enabled) }
                 },
                 colors = SwitchDefaults.colors(checkedTrackColor = ModawenBlue),
@@ -506,6 +545,105 @@ fun DriveSyncScreen(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            // حالة الجدولة الخلفية وربط مجلد النسخ التلقائي
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = ModawenBlueContainer.copy(alpha = 0.5f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                val scheduleActive = settings.isDriveSyncEnabled || settings.isAutoLocalBackupEnabled
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = if (scheduleActive) CreditGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = if (scheduleActive) {
+                      "مجدول يومياً عبر WorkManager + AlarmManager الساعة ${settings.autoLocalBackupTime}"
+                    } else {
+                      "الجدولة التلقائية متوقفة حالياً — فعّل المزامنة أو الحفظ اليومي لتشغيلها بالخلفية"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+
+                if (linkedFolderLabel != null) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Row(
+                      modifier = Modifier.weight(1f),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = ModawenBlue,
+                        modifier = Modifier.size(18.dp),
+                      )
+                      Text(
+                        text = "مجلد النسخ المرتبط: $linkedFolderLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                      )
+                    }
+                    IconButton(
+                      onClick = {
+                        AutoBackupPreferences.clearLinkedFolderUri(context)
+                        linkedFolderLabel = null
+                      },
+                      modifier = Modifier.testTag("unlink_drive_folder_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Default.LinkOff,
+                        contentDescription = "إلغاء ربط المجلد",
+                        tint = DebitRed,
+                      )
+                    }
+                  }
+                } else {
+                  OutlinedButton(
+                    onClick = { syncFolderLauncher.launch(null) },
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .height(44.dp)
+                      .testTag("link_drive_folder_button"),
+                  ) {
+                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("تحديد مجلد المزامنة التلقائية الدائم (SAF / Drive)")
+                  }
+                }
+
+                Button(
+                  onClick = { viewModel.runBackgroundDriveSyncNow(context) },
+                  colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .testTag("run_background_drive_sync_now"),
+                ) {
+                  Icon(imageVector = Icons.Default.Sync, contentDescription = null)
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("تنفيذ المزامنة التلقائية الآن", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+
             Row(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
@@ -518,7 +656,12 @@ fun DriveSyncScreen(
               )
               Switch(
                 checked = settings.notifyOnDriveSync,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(notifyOnDriveSync = v) } },
+                onCheckedChange = { enabled ->
+                  if (enabled) {
+                    requestNotificationPermissionIfNeeded()
+                  }
+                  onUpdateSettings { it.copy(notifyOnDriveSync = enabled) }
+                },
                 colors = SwitchDefaults.colors(checkedTrackColor = ModawenBlue),
               )
             }

@@ -1,14 +1,24 @@
 package com.example
 
 import android.app.Application
+import com.example.data.AutoBackupScheduler
+import com.example.data.BackupExecutionCoordinator
+import com.example.data.DatabaseBackupManager
 import com.example.data.ModawenDatabase
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.CurrencyRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.TransactionRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class ModawenApplication : Application() {
+
+  private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   @Volatile
   private var _database: ModawenDatabase? = null
@@ -32,6 +42,24 @@ class ModawenApplication : Application() {
 
   val settingsRepository: SettingsRepository
     get() = SettingsRepository(database.settingsDao())
+
+  override fun onCreate() {
+    super.onCreate()
+    appScope.launch {
+      runCatching {
+        val settings = settingsRepository.appSettings.first()
+        val enabled = settings.isAutoLocalBackupEnabled || settings.isDriveSyncEnabled
+        AutoBackupScheduler.scheduleOrCancel(
+          context = this@ModawenApplication,
+          enabled = enabled,
+          timeString = settings.autoLocalBackupTime,
+        )
+        if (enabled && DatabaseBackupManager.shouldRunDailyAutoBackup(settings)) {
+          BackupExecutionCoordinator.executeScheduledBackup(this@ModawenApplication)
+        }
+      }
+    }
+  }
 
   fun reinitializeDatabase() {
     synchronized(this) {

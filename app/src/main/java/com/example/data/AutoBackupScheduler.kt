@@ -4,16 +4,75 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
 
 /**
- * منظم الجدولة اليومية للحفظ التلقائي لقاعدة البيانات ومزامنتها في الوقت المحدد (مثل 02:30:00).
+ * منظم الجدولة اليومية للحفظ التلقائي لقاعدة البيانات ومزامنة جوجل درايف
+ * باستخدام WorkManager (للعمل المستمر عبر إعادة التشغيل) مع AlarmManager لضبط الموعد اليومي المحدد.
  */
 object AutoBackupScheduler {
 
   private const val REQUEST_CODE_DAILY_BACKUP = 5023
+  const val UNIQUE_DAILY_BACKUP_WORK = "modawen_daily_drive_backup"
+  const val UNIQUE_IMMEDIATE_BACKUP_WORK = "modawen_immediate_drive_backup"
 
   fun scheduleOrCancel(
+    context: Context,
+    enabled: Boolean,
+    timeString: String,
+  ) {
+    scheduleWorkManager(context = context, enabled = enabled, timeString = timeString)
+    scheduleAlarmManager(context = context, enabled = enabled, timeString = timeString)
+  }
+
+  fun triggerImmediateDriveBackupWork(context: Context) {
+    runCatching {
+      val request = OneTimeWorkRequestBuilder<DailyDriveBackupWorker>()
+        .setInputData(workDataOf(DailyDriveBackupWorker.KEY_FORCE_DRIVE_SYNC to true))
+        .build()
+      WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+        UNIQUE_IMMEDIATE_BACKUP_WORK,
+        ExistingWorkPolicy.REPLACE,
+        request,
+      )
+    }
+  }
+
+  private fun scheduleWorkManager(
+    context: Context,
+    enabled: Boolean,
+    timeString: String,
+  ) {
+    runCatching {
+      val workManager = WorkManager.getInstance(context.applicationContext)
+      if (!enabled) {
+        workManager.cancelUniqueWork(UNIQUE_DAILY_BACKUP_WORK)
+        return
+      }
+      val initialDelayMillis = computeInitialDelayMillis(timeString)
+      val periodicRequest = PeriodicWorkRequestBuilder<DailyDriveBackupWorker>(
+        24,
+        TimeUnit.HOURS,
+      )
+        .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+        .build()
+
+      workManager.enqueueUniquePeriodicWork(
+        UNIQUE_DAILY_BACKUP_WORK,
+        ExistingPeriodicWorkPolicy.UPDATE,
+        periodicRequest,
+      )
+    }
+  }
+
+  private fun scheduleAlarmManager(
     context: Context,
     enabled: Boolean,
     timeString: String,
@@ -32,23 +91,38 @@ object AutoBackupScheduler {
       return
     }
 
+    val triggerAtMillis = computeNextTriggerMillis(timeString)
+    alarmManager.setInexactRepeating(
+      AlarmManager.RTC_WAKEUP,
+      triggerAtMillis,
+      AlarmManager.INTERVAL_DAY,
+      pendingIntent,
+    )
+  }
+
+  fun computeNextTriggerMillis(
+    timeString: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Long {
     val (hour, minute) = parseTime(timeString)
     val calendar = Calendar.getInstance().apply {
+      timeInMillis = nowMillis
       set(Calendar.HOUR_OF_DAY, hour)
       set(Calendar.MINUTE, minute)
       set(Calendar.SECOND, 0)
       set(Calendar.MILLISECOND, 0)
-      if (timeInMillis <= System.currentTimeMillis()) {
+      if (timeInMillis <= nowMillis) {
         add(Calendar.DAY_OF_YEAR, 1)
       }
     }
+    return calendar.timeInMillis
+  }
 
-    alarmManager.setInexactRepeating(
-      AlarmManager.RTC_WAKEUP,
-      calendar.timeInMillis,
-      AlarmManager.INTERVAL_DAY,
-      pendingIntent,
-    )
+  fun computeInitialDelayMillis(
+    timeString: String,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): Long {
+    return (computeNextTriggerMillis(timeString, nowMillis) - nowMillis).coerceAtLeast(0L)
   }
 
   fun parseTime(timeString: String): Pair<Int, Int> {

@@ -205,4 +205,7 @@ interface AccountDao {
 
   @Delete
   suspend fun deleteAccount(account: AccountEntity)
+
+  @Query("DELETE FROM accounts WHERE id = :accountId")
+  suspend fun deleteAccountById(accountId: Long): Int
 }

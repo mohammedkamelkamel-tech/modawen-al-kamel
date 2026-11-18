@@ -6,6 +6,7 @@ import com.example.model.AccountSummary
 import com.example.model.AutoMessageAccountMode
 import com.example.model.LedgerTotals
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 class AccountRepository(private val accountDao: AccountDao) {
 
@@ -73,7 +74,33 @@ class AccountRepository(private val accountDao: AccountDao) {
     return accountDao.getAllAccountsList()
   }
 
+  suspend fun updateAccountInfo(
+    accountId: Long,
+    name: String,
+    phoneNumber: String,
+    categoryId: Long,
+    currencyId: Long,
+  ): Boolean {
+    val existing = accountDao.getAccountById(accountId).first() ?: return false
+    val cleanName = name.trim()
+    if (cleanName.isEmpty()) return false
+    accountDao.updateAccount(
+      existing.copy(
+        name = cleanName,
+        phoneNumber = phoneNumber.trim(),
+        categoryId = categoryId,
+        currencyId = currencyId,
+        updatedAt = System.currentTimeMillis(),
+      )
+    )
+    return true
+  }
+
   suspend fun deleteAccount(account: AccountEntity) {
     accountDao.deleteAccount(account)
+  }
+
+  suspend fun deleteAccountById(accountId: Long): Int {
+    return accountDao.deleteAccountById(accountId)
   }
 }

@@ -155,13 +155,12 @@ fun AddAccountDialog(
             .fillMaxWidth()
             .testTag("account_name_input"),
         )
-        OutlinedTextField(
-          value = phone,
-          onValueChange = { phone = it },
-          label = { Text("رقم الهاتف") },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
+        PhoneNumberWithContactPickerField(
+          phone = phone,
+          onPhoneChange = { phone = it },
+          onContactNamePicked = { pickedName ->
+            if (name.isBlank()) name = pickedName
+          },
         )
 
         ExposedDropdownMenuBox(

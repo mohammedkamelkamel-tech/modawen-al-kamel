@@ -5,7 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import com.example.ModawenApplication
 import com.example.model.AppSettingsEntity
 import com.example.model.SyncFrequency
@@ -219,6 +221,72 @@ object DatabaseBackupManager {
       modifiedAt = targetFile.lastModified(),
       isRestorePoint = false,
     )
+  }
+
+  fun listDriveSyncSnapshots(context: Context): List<BackupFileEntry> {
+    val dir = File(context.filesDir, DRIVE_SYNC_DIR)
+    return dir.listFiles()
+      ?.filter { it.isFile }
+      ?.sortedByDescending { it.lastModified() }
+      ?.map {
+        BackupFileEntry(
+          file = it,
+          name = it.name,
+          sizeBytes = it.length(),
+          modifiedAt = it.lastModified(),
+          isRestorePoint = false,
+        )
+      }.orEmpty()
+  }
+
+  fun mirrorBackupToSafTree(
+    context: Context,
+    sourceFile: File,
+    treeUriString: String,
+  ): Boolean {
+    if (!sourceFile.exists() || treeUriString.isBlank()) return false
+    return runCatching {
+      val treeUri = treeUriString.toUri()
+      val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+      val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+
+      var existingDocUri: Uri? = null
+      context.contentResolver.query(
+        childrenUri,
+        arrayOf(
+          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        ),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        while (cursor.moveToNext()) {
+          if (nameIdx >= 0 && idIdx >= 0 && cursor.getString(nameIdx) == sourceFile.name) {
+            val docId = cursor.getString(idIdx)
+            existingDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            break
+          }
+        }
+      }
+
+      val targetDocUri = existingDocUri ?: DocumentsContract.createDocument(
+        context.contentResolver,
+        parentDocUri,
+        "application/octet-stream",
+        sourceFile.name,
+      ) ?: return@runCatching false
+
+      context.contentResolver.openOutputStream(targetDocUri, "wt")?.use { output ->
+        sourceFile.inputStream().use { input ->
+          input.copyTo(output)
+        }
+      } ?: return@runCatching false
+      true
+    }.getOrDefault(false)
   }
 
   fun shareBackupFile(

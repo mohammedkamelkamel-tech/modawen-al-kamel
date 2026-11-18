@@ -100,9 +100,12 @@ import com.example.data.MessageDispatcher
 import com.example.model.AccountSummary
 import com.example.model.AutoMessageAccountMode
 import com.example.model.LedgerTotals
+import com.example.ui.components.AccountOptionsDialog
 import com.example.ui.components.AddAccountDialog
 import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.BatchNotificationQueueDialog
+import com.example.ui.components.ConfirmDeleteAccountDialog
+import com.example.ui.components.EditAccountDialog
 import com.example.ui.components.ModawenDrawerSheet
 import com.example.ui.components.PdfImportReviewDialog
 import com.example.ui.components.ReportsDialog
@@ -332,6 +335,9 @@ private fun AccountsDashboardScaffold(
   var showReportsDialog by remember { mutableStateOf(false) }
   var showAddAccountDialog by remember { mutableStateOf(false) }
   var selectedAccountForTx by remember { mutableStateOf<AccountSummary?>(null) }
+  var selectedAccountForOptions by remember { mutableStateOf<AccountSummary?>(null) }
+  var editingAccount by remember { mutableStateOf<AccountSummary?>(null) }
+  var deletingAccount by remember { mutableStateOf<AccountSummary?>(null) }
   var sendPdfAutoNotifications by remember(pdfImportSession?.reportTimestamp) {
     mutableStateOf(true)
   }
@@ -690,7 +696,7 @@ private fun AccountsDashboardScaffold(
                 account = account,
                 creditLabel = data.appSettings.creditLabel,
                 debitLabel = data.appSettings.debitLabel,
-                onCardClick = { viewModel.openAccountDetails(account.id) },
+                onCardClick = { selectedAccountForOptions = account },
                 onQuickAddClick = { selectedAccountForTx = account },
               )
             }
@@ -849,6 +855,65 @@ private fun AccountsDashboardScaffold(
       onSkipItem = viewModel::skipBatchNotificationItem,
       onToggleAutoAdvance = viewModel::toggleBatchAutoAdvance,
       onDismiss = viewModel::dismissBatchNotificationQueue,
+    )
+  }
+
+  selectedAccountForOptions?.let { account ->
+    AccountOptionsDialog(
+      account = account,
+      creditLabel = data.appSettings.creditLabel,
+      debitLabel = data.appSettings.debitLabel,
+      onOpenDetails = {
+        selectedAccountForOptions = null
+        viewModel.openAccountDetails(account.id)
+      },
+      onAddTransaction = {
+        selectedAccountForOptions = null
+        selectedAccountForTx = account
+      },
+      onEditAccount = {
+        selectedAccountForOptions = null
+        editingAccount = account
+      },
+      onDeleteAccount = {
+        selectedAccountForOptions = null
+        deletingAccount = account
+      },
+      onDismiss = { selectedAccountForOptions = null },
+    )
+  }
+
+  editingAccount?.let { account ->
+    EditAccountDialog(
+      initialName = account.name,
+      initialPhone = account.phoneNumber,
+      initialCategoryId = account.categoryId,
+      initialCurrencyId = account.currencyId,
+      categories = data.categories,
+      currencies = data.currencies.map { it.currency },
+      onDismiss = { editingAccount = null },
+      onSave = { newName, newPhone, newCatId, newCurId ->
+        viewModel.updateAccountDetails(
+          accountId = account.id,
+          name = newName,
+          phoneNumber = newPhone,
+          categoryId = newCatId,
+          currencyId = newCurId,
+        )
+        editingAccount = null
+      },
+    )
+  }
+
+  deletingAccount?.let { account ->
+    ConfirmDeleteAccountDialog(
+      accountName = account.name,
+      transactionCount = account.transactionCount,
+      onConfirm = {
+        viewModel.deleteAccount(accountId = account.id, accountName = account.name)
+        deletingAccount = null
+      },
+      onDismiss = { deletingAccount = null },
     )
   }
 }

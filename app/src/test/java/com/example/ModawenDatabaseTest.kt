@@ -510,4 +510,99 @@ class ModawenDatabaseTest {
     assertEquals("967776050808", MessageDispatcher.normalizeWhatsAppPhone("00967776050808"))
     assertEquals("967776050808", MessageDispatcher.normalizeWhatsAppPhone("+967 776-050-808"))
   }
+
+  @Test
+  fun testAccountEditAndDeleteCascade() = runTest {
+    val cat1Id = db.categoryDao().insertCategory(CategoryEntity(name = "عام"))
+    val cat2Id = db.categoryDao().insertCategory(CategoryEntity(name = "كبار العملاء"))
+    val curId = db.currencyDao().insertCurrency(CurrencyEntity(name = "ريال", isDefault = true))
+
+    val accountId = accountRepository.insertAccount(
+      AccountEntity(
+        name = "متجر النور",
+        categoryId = cat1Id,
+        currencyId = curId,
+        phoneNumber = "770112233",
+        openingBalance = 500.0,
+        openingBalanceType = TransactionType.DEBIT,
+      )
+    )
+
+    transactionRepository.insertTransaction(
+      TransactionEntity(
+        accountId = accountId,
+        currencyId = curId,
+        amount = 1500.0,
+        type = TransactionType.DEBIT,
+        timestamp = 5_000L,
+        details = "بضاعة",
+      )
+    )
+
+    val updated = accountRepository.updateAccountInfo(
+      accountId = accountId,
+      name = "مركز النور التجاري",
+      phoneNumber = "777998877",
+      categoryId = cat2Id,
+      currencyId = curId,
+    )
+    assertTrue(updated)
+
+    val refreshedEntity = accountRepository.getAccountById(accountId).first()!!
+    assertEquals("مركز النور التجاري", refreshedEntity.name)
+    assertEquals("777998877", refreshedEntity.phoneNumber)
+    assertEquals(cat2Id, refreshedEntity.categoryId)
+    assertEquals(500.0, refreshedEntity.openingBalance, 0.001)
+
+    val summaryAfterEdit = accountRepository.getAccountSummaryById(accountId).first()!!
+    assertEquals(-2000.0, summaryAfterEdit.netBalance, 0.001)
+    assertEquals(1, summaryAfterEdit.transactionCount)
+
+    val deletedRows = accountRepository.deleteAccountById(accountId)
+    assertEquals(1, deletedRows)
+    assertEquals(null, accountRepository.getAccountById(accountId).first())
+    val remainingTxs = transactionRepository.getTransactionsWithRunningBalance(accountId).first()
+    assertTrue(remainingTxs.isEmpty())
+  }
+
+  @Test
+  fun testContactPickerPhoneCleaningAndBackupDelayCalculation() {
+    assertEquals(
+      "+967776050808",
+      com.example.data.ContactPickerHelper.cleanPhoneNumber("\u202A+967 776-050-808\u202C"),
+    )
+    assertEquals(
+      "00967776050808",
+      com.example.data.ContactPickerHelper.cleanPhoneNumber("\u200F00967 776 050 808\u200E"),
+    )
+    assertEquals(
+      "",
+      com.example.data.ContactPickerHelper.cleanPhoneNumber("   ---   "),
+    )
+
+    val cal = java.util.Calendar.getInstance().apply {
+      set(java.util.Calendar.YEAR, 2026)
+      set(java.util.Calendar.MONTH, java.util.Calendar.NOVEMBER)
+      set(java.util.Calendar.DAY_OF_MONTH, 18)
+      set(java.util.Calendar.HOUR_OF_DAY, 10)
+      set(java.util.Calendar.MINUTE, 0)
+      set(java.util.Calendar.SECOND, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val nowMillis = cal.timeInMillis
+
+    // وقت لاحق في نفس اليوم (14:30) -> 4.5 ساعات
+    val upcomingDelay = com.example.data.AutoBackupScheduler.computeInitialDelayMillis(
+      timeString = "14:30:00",
+      nowMillis = nowMillis,
+    )
+    assertEquals(4 * 3_600_000L + 30 * 60_000L, upcomingDelay)
+
+    // وقت مضى اليوم (08:00) -> يُرحّل لليوم التالي (22 ساعة)
+    val nextDayDelay = com.example.data.AutoBackupScheduler.computeInitialDelayMillis(
+      timeString = "08:00:00",
+      nowMillis = nowMillis,
+    )
+    assertEquals(22 * 3_600_000L, nextDayDelay)
+  }
 }
