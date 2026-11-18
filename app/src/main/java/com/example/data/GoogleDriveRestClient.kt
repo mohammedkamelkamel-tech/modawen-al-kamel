@@ -474,7 +474,7 @@ object GoogleDriveRestClient {
         val id = obj.optString("id")
         val name = obj.optString("name")
         if (id.isBlank() || name.isBlank()) continue
-        if (!DatabaseBackupManager.hasDbExtension(name)) {
+        if (!DatabaseBackupManager.isRestorableBackupFileName(name)) {
           continue
         }
         val size = obj.optString("size", "0").toLongOrNull() ?: obj.optLong("size", 0L)

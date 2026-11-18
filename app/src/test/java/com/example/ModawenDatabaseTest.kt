@@ -947,4 +947,114 @@ class ModawenDatabaseTest {
       createdDrive.file.delete()
     }
   }
+
+  @Test
+  fun backupValidation_supportsMyEncDbGzipZipAndEmbeddedSqliteFormats() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val fakeSqliteBytes = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII) + ByteArray(256) { 0x42 }
+
+    // 1. صيغة SQLite القياسية
+    val rawFile = java.io.File(context.cacheDir, "test_raw_backup.db").apply {
+      writeBytes(fakeSqliteBytes)
+    }
+    // 2. صيغة MYENCDB المشفرة عبر التطبيق (MYENCDB1 + IV + AES-GCM)
+    val myEncV1File = java.io.File(context.cacheDir, "test_app_encrypted.myencdb").apply {
+      writeBytes(com.example.data.DatabaseBackupManager.encryptBytesWithMyEncDbEnvelope(fakeSqliteBytes))
+    }
+    // 3. صيغة MYENCDB مغلفة لبيانات SQLite بإزاحة ترويسة مخصصة
+    val myEncOffsetFile = java.io.File(context.cacheDir, "test_offset_myencdb.db").apply {
+      writeBytes("MYENCDB\u0001\u0000\u0000\u0000\u0000".toByteArray(Charsets.US_ASCII) + fakeSqliteBytes)
+    }
+    // 4. صيغة MYENCDB + ضغط GZIP
+    val gzippedPayload = java.io.ByteArrayOutputStream().use { bos ->
+      java.util.zip.GZIPOutputStream(bos).use { it.write(fakeSqliteBytes) }
+      bos.toByteArray()
+    }
+    val myEncGzipFile = java.io.File(context.cacheDir, "test_gzip_myencdb.bak").apply {
+      writeBytes("MYENCDB".toByteArray(Charsets.US_ASCII) + gzippedPayload)
+    }
+    // 5. أرشيف ZIP يحتوي على ملف .db
+    val zipFile = java.io.File(context.cacheDir, "test_archive_backup.zip").apply {
+      java.util.zip.ZipOutputStream(outputStream()).use { zos ->
+        zos.putNextEntry(java.util.zip.ZipEntry("Modawen_AlKamel_Backup.db"))
+        zos.write(fakeSqliteBytes)
+        zos.closeEntry()
+      }
+    }
+    // 6. ملف غير صالح (نص عشوائي)
+    val invalidFile = java.io.File(context.cacheDir, "not_a_backup.txt").apply {
+      writeText("hello world plain text file")
+    }
+
+    try {
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.RAW_SQLITE,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(rawFile),
+      )
+      assertTrue(com.example.data.DatabaseBackupManager.isValidBackupFile(rawFile))
+
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.MYENCDB,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(myEncV1File),
+      )
+      assertTrue(com.example.data.DatabaseBackupManager.isValidBackupFile(myEncV1File))
+
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.MYENCDB,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(myEncOffsetFile),
+      )
+      assertTrue(com.example.data.DatabaseBackupManager.isValidBackupFile(myEncOffsetFile))
+
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.MYENCDB,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(myEncGzipFile),
+      )
+      assertTrue(com.example.data.DatabaseBackupManager.isValidBackupFile(myEncGzipFile))
+
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.ZIP,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(zipFile),
+      )
+      assertTrue(com.example.data.DatabaseBackupManager.isValidBackupFile(zipFile))
+
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.UNKNOWN,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(invalidFile),
+      )
+      assertEquals(false, com.example.data.DatabaseBackupManager.isValidBackupFile(invalidFile))
+
+      // التحقق من الاسترجاع الفعلي لملف MYENCDB المشفر عبر التطبيق دون خطأ البنية
+      com.example.data.DatabaseBackupManager.restoreFromFile(
+        context = context,
+        database = db,
+        sourceFile = myEncV1File,
+        createUndoSnapshot = false,
+      )
+      val restoredTargetDb = context.getDatabasePath(com.example.data.ModawenDatabase.DATABASE_NAME)
+      assertTrue(restoredTargetDb.exists())
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.RAW_SQLITE,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(restoredTargetDb),
+      )
+
+      // التحقق من الاسترجاع الفعلي لملف MYENCDB + GZIP
+      com.example.data.DatabaseBackupManager.restoreFromFile(
+        context = context,
+        database = db,
+        sourceFile = myEncGzipFile,
+        createUndoSnapshot = false,
+      )
+      assertEquals(
+        com.example.data.DatabaseBackupManager.BackupPayloadFormat.RAW_SQLITE,
+        com.example.data.DatabaseBackupManager.detectBackupFormat(restoredTargetDb),
+      )
+    } finally {
+      rawFile.delete()
+      myEncV1File.delete()
+      myEncOffsetFile.delete()
+      myEncGzipFile.delete()
+      zipFile.delete()
+      invalidFile.delete()
+    }
+  }
 }

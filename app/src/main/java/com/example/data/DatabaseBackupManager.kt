@@ -7,15 +7,24 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.example.ModawenApplication
 import com.example.model.AppSettingsEntity
 import com.example.model.SyncFrequency
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 data class BackupFileEntry(
   val file: File,
@@ -47,15 +56,40 @@ object DatabaseBackupManager {
   const val BACKUP_EXTENSION = ".db"
   const val BACKUP_MIME_TYPE = "application/x-sqlite3"
   const val APP_FILE_PREFIX = "Modawen_AlKamel"
+  const val MYENCDB_HEADER = "MYENCDB"
+  private const val MYENCDB_AES_V1_HEADER = "MYENCDB1"
 
   private const val BACKUPS_DIR = "backups"
   private const val RESTORE_POINTS_DIR = "restore_points"
   private const val DRIVE_SYNC_DIR = "drive_sync"
   private const val SQLITE_HEADER = "SQLite format 3\u0000"
   private const val MAX_RESTORE_POINTS = 15
+  private const val MYENCDB_GCM_IV_BYTES = 12
+  private const val MYENCDB_GCM_TAG_BITS = 128
+
+  enum class BackupPayloadFormat {
+    RAW_SQLITE,
+    MYENCDB,
+    GZIP,
+    ZIP,
+    EMBEDDED_SQLITE,
+    BASE64,
+    UNKNOWN,
+  }
 
   fun hasDbExtension(fileName: String): Boolean {
     return fileName.trim().endsWith(BACKUP_EXTENSION, ignoreCase = true)
+  }
+
+  fun isRestorableBackupFileName(fileName: String): Boolean {
+    val trimmed = fileName.trim().lowercase(Locale.US)
+    return trimmed.endsWith(BACKUP_EXTENSION) ||
+      trimmed.endsWith(".myencdb") ||
+      trimmed.endsWith(".enc") ||
+      trimmed.endsWith(".bak") ||
+      trimmed.endsWith(".backup") ||
+      trimmed.endsWith(".sqlite") ||
+      trimmed.endsWith(".sqlite3")
   }
 
   fun ensureDbFileName(rawName: String): String {
@@ -216,30 +250,40 @@ object DatabaseBackupManager {
     sourceFile: File,
     createUndoSnapshot: Boolean = true,
   ) {
-    require(hasDbExtension(sourceFile.name)) {
-      "صيغة الملف غير مدعومة: يجب أن يكون ملف النسخة الاحتياطية بصيغة (.db) حصراً"
-    }
     require(sourceFile.exists() && sourceFile.length() >= 16) {
       "ملف النسخة الاحتياطية غير صالح أو فارغ"
     }
-    require(isValidSqliteFile(sourceFile)) {
-      "الملف المحدد ليس قاعدة بيانات صالحة بصيغة SQLite (.db) لتطبيق مدونة الكامل"
+    val detectedFormat = detectBackupFormat(sourceFile)
+    require(detectedFormat != BackupPayloadFormat.UNKNOWN) {
+      "الملف المحدد ليس نسخة احتياطية صالحة لتطبيق مدونة الكامل (.db أو MYENCDB)"
     }
 
-    if (createUndoSnapshot) {
-      createRestorePoint(context, database, reason = "pre_restore")
+    val extractedTempFiles = mutableListOf<File>()
+    try {
+      val resolvedSqliteFile = resolveRestorableSqliteFile(
+        context = context,
+        sourceFile = sourceFile,
+        detectedFormat = detectedFormat,
+        tempFilesToClean = extractedTempFiles,
+      )
+
+      if (createUndoSnapshot) {
+        createRestorePoint(context, database, reason = "pre_restore")
+      }
+
+      val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
+      dbFile.parentFile?.mkdirs()
+
+      ModawenDatabase.closeAndReset()
+
+      File("${dbFile.absolutePath}-wal").delete()
+      File("${dbFile.absolutePath}-shm").delete()
+      resolvedSqliteFile.copyTo(dbFile, overwrite = true)
+
+      (context.applicationContext as? ModawenApplication)?.reinitializeDatabase()
+    } finally {
+      extractedTempFiles.forEach { it.delete() }
     }
-
-    val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
-    dbFile.parentFile?.mkdirs()
-
-    ModawenDatabase.closeAndReset()
-
-    File("${dbFile.absolutePath}-wal").delete()
-    File("${dbFile.absolutePath}-shm").delete()
-    sourceFile.copyTo(dbFile, overwrite = true)
-
-    (context.applicationContext as? ModawenApplication)?.reinitializeDatabase()
   }
 
   fun restoreFromContentUri(
@@ -247,13 +291,16 @@ object DatabaseBackupManager {
     database: ModawenDatabase,
     sourceUri: Uri,
   ) {
-    val displayName = queryDisplayName(context, sourceUri)
-    if (!displayName.isNullOrBlank() && displayName.contains('.') && !hasDbExtension(displayName)) {
+    val displayName = queryDisplayName(context, sourceUri).orEmpty()
+    val lowerName = displayName.lowercase(Locale.US)
+    val clearlyNonBackupExtensions = listOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf", ".mp3", ".mp4", ".apk", ".txt", ".csv")
+    if (clearlyNonBackupExtensions.any { lowerName.endsWith(it) }) {
       throw IllegalArgumentException(
-        "صيغة الملف ($displayName) غير مدعومة. يجب اختيار ملف نسخة احتياطية بصيغة (.db) حصراً."
+        "الملف المحدد ($displayName) ليس ملف نسخة احتياطية. يرجى اختيار ملف قاعدة بيانات (.db) أو نسخة مشفرة (MYENCDB)."
       )
     }
-    val tempFile = File(context.cacheDir, "pending_restore_${System.currentTimeMillis()}$BACKUP_EXTENSION")
+    val safeExt = if (displayName.endsWith(".myencdb", ignoreCase = true)) ".myencdb" else BACKUP_EXTENSION
+    val tempFile = File(context.cacheDir, "pending_restore_${System.currentTimeMillis()}$safeExt")
     try {
       context.contentResolver.openInputStream(sourceUri)?.use { input ->
         tempFile.outputStream().use { output ->
@@ -391,7 +438,7 @@ object DatabaseBackupManager {
             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
             val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
-            if (!hasDbExtension(name)) {
+            if (!isRestorableBackupFileName(name)) {
               continue
             }
             val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
@@ -560,14 +607,284 @@ object DatabaseBackupManager {
   }
 
   fun isValidSqliteFile(file: File): Boolean {
+    return isValidBackupFile(file)
+  }
+
+  fun isValidBackupFile(file: File): Boolean {
     if (!file.exists() || file.length() < 16) return false
+    return detectBackupFormat(file) != BackupPayloadFormat.UNKNOWN
+  }
+
+  fun detectBackupFormat(file: File): BackupPayloadFormat {
+    if (!file.exists() || file.length() < 16) return BackupPayloadFormat.UNKNOWN
     return runCatching {
-      file.inputStream().use { input ->
-        val header = ByteArray(16)
-        val read = input.read(header)
-        read == 16 && String(header, Charsets.US_ASCII) == SQLITE_HEADER
+      val sample = readSampleBytes(file, 16_384)
+      detectBackupFormatFromBytes(sample)
+    }.getOrDefault(BackupPayloadFormat.UNKNOWN)
+  }
+
+  internal fun detectBackupFormatFromBytes(sample: ByteArray): BackupPayloadFormat {
+    if (sample.size < 16) return BackupPayloadFormat.UNKNOWN
+    val sqliteMagic = SQLITE_HEADER.toByteArray(Charsets.US_ASCII)
+    val myencMagic = MYENCDB_HEADER.toByteArray(Charsets.US_ASCII)
+
+    if (startsWithBytes(sample, sqliteMagic)) return BackupPayloadFormat.RAW_SQLITE
+    if (startsWithBytes(sample, myencMagic)) return BackupPayloadFormat.MYENCDB
+    if (sample.size >= 4 &&
+      sample[0] == 0x50.toByte() &&
+      sample[1] == 0x4B.toByte() &&
+      sample[2] == 0x03.toByte() &&
+      sample[3] == 0x04.toByte()
+    ) {
+      return BackupPayloadFormat.ZIP
+    }
+    if (sample[0] == 0x1F.toByte() && sample[1] == 0x8B.toByte()) {
+      return BackupPayloadFormat.GZIP
+    }
+    if (indexOfBytes(sample, sqliteMagic) >= 0) {
+      return BackupPayloadFormat.EMBEDDED_SQLITE
+    }
+    val textSample = runCatching {
+      String(sample, 0, minOf(sample.size, 512), Charsets.US_ASCII).trim()
+    }.getOrDefault("")
+    if (textSample.length >= 24 && textSample.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' || it == '\n' || it == '\r' }) {
+      val decodedPrefix = runCatching { Base64.decode(textSample, Base64.DEFAULT) }.getOrNull()
+      if (decodedPrefix != null && decodedPrefix.size >= 7) {
+        if (startsWithBytes(decodedPrefix, sqliteMagic) ||
+          startsWithBytes(decodedPrefix, myencMagic) ||
+          (decodedPrefix[0] == 0x1F.toByte() && decodedPrefix[1] == 0x8B.toByte()) ||
+          (decodedPrefix.size >= 4 && decodedPrefix[0] == 0x50.toByte() && decodedPrefix[1] == 0x4B.toByte())
+        ) {
+          return BackupPayloadFormat.BASE64
+        }
       }
-    }.getOrDefault(false)
+    }
+    return BackupPayloadFormat.UNKNOWN
+  }
+
+  internal fun encryptBytesWithMyEncDbEnvelope(plainSqliteBytes: ByteArray): ByteArray {
+    val iv = ByteArray(MYENCDB_GCM_IV_BYTES).also { SecureRandom().nextBytes(it) }
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, deriveMyEncDbSecretKey(), GCMParameterSpec(MYENCDB_GCM_TAG_BITS, iv))
+    val encrypted = cipher.doFinal(plainSqliteBytes)
+    val prefix = MYENCDB_AES_V1_HEADER.toByteArray(Charsets.US_ASCII)
+    return ByteArray(prefix.size + iv.size + encrypted.size).apply {
+      System.arraycopy(prefix, 0, this, 0, prefix.size)
+      System.arraycopy(iv, 0, this, prefix.size, iv.size)
+      System.arraycopy(encrypted, 0, this, prefix.size + iv.size, encrypted.size)
+    }
+  }
+
+  private fun resolveRestorableSqliteFile(
+    context: Context,
+    sourceFile: File,
+    detectedFormat: BackupPayloadFormat,
+    tempFilesToClean: MutableList<File>,
+    depth: Int = 0,
+  ): File {
+    require(depth <= 3) { "تعذر فك تغليف ملف النسخة الاحتياطية" }
+    val sqliteMagic = SQLITE_HEADER.toByteArray(Charsets.US_ASCII)
+
+    return when (detectedFormat) {
+      BackupPayloadFormat.RAW_SQLITE -> sourceFile
+
+      BackupPayloadFormat.EMBEDDED_SQLITE -> {
+        val allBytes = sourceFile.readBytes()
+        val idx = indexOfBytes(allBytes, sqliteMagic)
+        require(idx >= 0) { "تعذر تحديد بداية بيانات SQLite داخل الملف" }
+        createTempExtractedFile(context, tempFilesToClean).apply {
+          writeBytes(allBytes.copyOfRange(idx, allBytes.size))
+        }
+      }
+
+      BackupPayloadFormat.GZIP -> {
+        val outFile = createTempExtractedFile(context, tempFilesToClean)
+        GZIPInputStream(sourceFile.inputStream().buffered()).use { gzip ->
+          outFile.outputStream().buffered().use { out ->
+            gzip.copyTo(out)
+          }
+        }
+        val innerFmt = detectBackupFormat(outFile)
+        require(innerFmt != BackupPayloadFormat.UNKNOWN) {
+          "الملف المضغوط (GZIP) لا يحتوي على قاعدة بيانات صالحة"
+        }
+        resolveRestorableSqliteFile(context, outFile, innerFmt, tempFilesToClean, depth + 1)
+      }
+
+      BackupPayloadFormat.ZIP -> {
+        var matchedFile: File? = null
+        ZipInputStream(sourceFile.inputStream().buffered()).use { zip ->
+          var entry = zip.nextEntry
+          while (entry != null) {
+            if (!entry.isDirectory) {
+              val candidate = createTempExtractedFile(context, tempFilesToClean)
+              candidate.outputStream().buffered().use { out ->
+                zip.copyTo(out)
+              }
+              val fmt = detectBackupFormat(candidate)
+              if (fmt != BackupPayloadFormat.UNKNOWN) {
+                matchedFile = resolveRestorableSqliteFile(context, candidate, fmt, tempFilesToClean, depth + 1)
+                break
+              }
+            }
+            zip.closeEntry()
+            entry = zip.nextEntry
+          }
+        }
+        matchedFile ?: throw IllegalArgumentException(
+          "الأرشيف المحدد (.zip) لا يحتوي على ملف قاعدة بيانات صالح"
+        )
+      }
+
+      BackupPayloadFormat.BASE64 -> {
+        val decoded = Base64.decode(sourceFile.readText(Charsets.US_ASCII).trim(), Base64.DEFAULT)
+        val outFile = createTempExtractedFile(context, tempFilesToClean).apply { writeBytes(decoded) }
+        val innerFmt = detectBackupFormat(outFile)
+        require(innerFmt != BackupPayloadFormat.UNKNOWN) {
+          "بيانات النسخة المرمزة غير صالحة للاسترجاع"
+        }
+        resolveRestorableSqliteFile(context, outFile, innerFmt, tempFilesToClean, depth + 1)
+      }
+
+      BackupPayloadFormat.MYENCDB -> {
+        val allBytes = sourceFile.readBytes()
+        val unwrapped = tryUnwrapMyEncDbBytes(allBytes)
+        if (unwrapped != null) {
+          val outFile = createTempExtractedFile(context, tempFilesToClean).apply { writeBytes(unwrapped) }
+          val innerFmt = detectBackupFormat(outFile)
+          if (innerFmt != BackupPayloadFormat.UNKNOWN && innerFmt != BackupPayloadFormat.MYENCDB) {
+            return resolveRestorableSqliteFile(context, outFile, innerFmt, tempFilesToClean, depth + 1)
+          }
+        }
+        throw IllegalArgumentException(
+          "تم التعرف على صيغة النسخة المشفرة (MYENCDB)، لكن مفتاح التشفير الخاص بها لا يتطابق مع مفتاح التشفير المعتمد في هذا الإصدار. يرجى استخدام نسخة (.db) غير مشفرة أو نسخة مشفرة ومصدرة عبر مدير النسخ الاحتياطي للتطبيق."
+        )
+      }
+
+      BackupPayloadFormat.UNKNOWN -> throw IllegalArgumentException(
+        "الملف المحدد ليس نسخة احتياطية صالحة لتطبيق مدونة الكامل"
+      )
+    }
+  }
+
+  private fun tryUnwrapMyEncDbBytes(allBytes: ByteArray): ByteArray? {
+    val sqliteMagic = SQLITE_HEADER.toByteArray(Charsets.US_ASCII)
+    val v1Prefix = MYENCDB_AES_V1_HEADER.toByteArray(Charsets.US_ASCII)
+
+    // 1. فك التشفير بصيغة التطبيق (MYENCDB1 + IV + AES-GCM)
+    if (startsWithBytes(allBytes, v1Prefix) && allBytes.size > v1Prefix.size + MYENCDB_GCM_IV_BYTES + 16) {
+      val ivStart = v1Prefix.size
+      val cipherStart = ivStart + MYENCDB_GCM_IV_BYTES
+      val iv = allBytes.copyOfRange(ivStart, cipherStart)
+      val cipherText = allBytes.copyOfRange(cipherStart, allBytes.size)
+      val decrypted = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, deriveMyEncDbSecretKey(), GCMParameterSpec(MYENCDB_GCM_TAG_BITS, iv))
+        cipher.doFinal(cipherText)
+      }.getOrNull()
+      if (decrypted != null && decrypted.size >= 16) {
+        return decrypted
+      }
+    }
+
+    // 2. البحث عن ترويسة SQLite مباشرة بعد ترويسة MYENCDB
+    val embeddedIdx = indexOfBytes(allBytes, sqliteMagic, maxSearchBytes = 65_536)
+    if (embeddedIdx >= 0) {
+      return allBytes.copyOfRange(embeddedIdx, allBytes.size)
+    }
+
+    // 3. فحص وجود ضغط GZIP أو ZIP بعد ترويسة MYENCDB (عند إزاحة 7 إلى 128 بايت)
+    val magicLen = MYENCDB_HEADER.length
+    val maxOffset = minOf(allBytes.size - 16, 128)
+    for (offset in magicLen..maxOffset) {
+      if (allBytes[offset] == 0x1F.toByte() && allBytes[offset + 1] == 0x8B.toByte()) {
+        val gunzipped = runCatching {
+          GZIPInputStream(ByteArrayInputStream(allBytes, offset, allBytes.size - offset)).use { it.readBytes() }
+        }.getOrNull()
+        if (gunzipped != null && gunzipped.size >= 16) return gunzipped
+      }
+      if (allBytes[offset] == 0x50.toByte() &&
+        allBytes[offset + 1] == 0x4B.toByte() &&
+        allBytes[offset + 2] == 0x03.toByte() &&
+        allBytes[offset + 3] == 0x04.toByte()
+      ) {
+        return allBytes.copyOfRange(offset, allBytes.size)
+      }
+    }
+
+    // 4. فحص ترميز Base64 بعد ترويسة MYENCDB
+    if (allBytes.size > magicLen + 20) {
+      val tailText = runCatching {
+        String(allBytes, magicLen, allBytes.size - magicLen, Charsets.US_ASCII).trim()
+      }.getOrNull()
+      if (!tailText.isNullOrBlank()) {
+        val decoded = runCatching { Base64.decode(tailText, Base64.DEFAULT) }.getOrNull()
+        if (decoded != null && decoded.size >= 16 &&
+          detectBackupFormatFromBytes(decoded) != BackupPayloadFormat.UNKNOWN
+        ) {
+          return decoded
+        }
+      }
+    }
+    return null
+  }
+
+  private fun deriveMyEncDbSecretKey(): SecretKeySpec {
+    val digest = MessageDigest.getInstance("SHA-256")
+      .digest("ModawenAlKamel::MYENCDB::BackupKeyV1".toByteArray(Charsets.UTF_8))
+    return SecretKeySpec(digest, "AES")
+  }
+
+  private fun createTempExtractedFile(
+    context: Context,
+    tracker: MutableList<File>,
+  ): File {
+    return File(
+      context.cacheDir,
+      "resolved_restore_${System.currentTimeMillis()}_${tracker.size}$BACKUP_EXTENSION",
+    ).also { tracker += it }
+  }
+
+  private fun readSampleBytes(file: File, maxBytes: Int): ByteArray {
+    val size = minOf(file.length(), maxBytes.toLong()).toInt()
+    val buffer = ByteArray(size)
+    file.inputStream().use { input ->
+      var readTotal = 0
+      while (readTotal < size) {
+        val count = input.read(buffer, readTotal, size - readTotal)
+        if (count <= 0) break
+        readTotal += count
+      }
+      return if (readTotal == size) buffer else buffer.copyOf(readTotal)
+    }
+  }
+
+  private fun startsWithBytes(data: ByteArray, prefix: ByteArray): Boolean {
+    if (data.size < prefix.size) return false
+    for (i in prefix.indices) {
+      if (data[i] != prefix[i]) return false
+    }
+    return true
+  }
+
+  private fun indexOfBytes(
+    data: ByteArray,
+    needle: ByteArray,
+    maxSearchBytes: Int = data.size,
+  ): Int {
+    val limit = minOf(data.size, maxSearchBytes) - needle.size
+    if (limit < 0) return -1
+    for (i in 0..limit) {
+      var match = true
+      for (j in needle.indices) {
+        if (data[i + j] != needle[j]) {
+          match = false
+          break
+        }
+      }
+      if (match) return i
+    }
+    return -1
   }
 
   private fun pruneOldFiles(dir: File, keepCount: Int) {
