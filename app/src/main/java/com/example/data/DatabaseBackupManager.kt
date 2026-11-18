@@ -422,15 +422,16 @@ object DatabaseBackupManager {
     if (!linkedUriString.isNullOrBlank()) {
       runCatching {
         val treeUri = linkedUriString.toUri()
-        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val folderDocIdsToScan = mutableListOf<String>()
+
+        // فحص المجلد الفرعي «Modawen Al-Kamel» أولاً ثم الجذر لضمان إظهار جميع النسخ المرتبطة
+        val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
         context.contentResolver.query(
-          childrenUri,
+          rootChildrenUri,
           arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
           ),
           null,
@@ -439,29 +440,61 @@ object DatabaseBackupManager {
         )?.use { cursor ->
           val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
           val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-          val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-          val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
           val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-
           while (cursor.moveToNext()) {
             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
-            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
-            if (!isRestorableBackupFileName(name)) {
-              continue
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR &&
+              name.equals(GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME, ignoreCase = true) &&
+              idIdx >= 0
+            ) {
+              folderDocIdsToScan += cursor.getString(idIdx)
             }
-            val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
-            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-            val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
-            val mod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
-            items += CloudBackupFileItem(
-              name = name,
-              uri = docUri,
-              sizeBytes = size,
-              modifiedAt = mod,
-              sourceLabel = "سحابة جوجل درايف المرتبطة",
-            )
-            seenNames += name
+          }
+        }
+        folderDocIdsToScan += rootDocId
+
+        for (scanDocId in folderDocIdsToScan.distinct()) {
+          val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, scanDocId)
+          context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+              DocumentsContract.Document.COLUMN_SIZE,
+              DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+              DocumentsContract.Document.COLUMN_MIME_TYPE,
+            ),
+            null,
+            null,
+            null,
+          )?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+            while (cursor.moveToNext()) {
+              val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+              if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+              val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
+              if (!isRestorableBackupFileName(name) || name in seenNames) {
+                continue
+              }
+              val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+              val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+              val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+              val mod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+              items += CloudBackupFileItem(
+                name = name,
+                uri = docUri,
+                sizeBytes = size,
+                modifiedAt = mod,
+                sourceLabel = "مجلد المزامنة الدائم (SAF • ${GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME})",
+              )
+              seenNames += name
+            }
           }
         }
       }
@@ -509,18 +542,111 @@ object DatabaseBackupManager {
     return isPackageInstalled(context, "com.google.android.apps.docs")
   }
 
+  fun getSuggestedDriveSafInitialUri(): Uri? {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      "content://com.android.externalstorage.documents/document/primary%3ADocuments".toUri()
+    } else {
+      null
+    }
+  }
+
+  fun ensureSafAppSubfolder(
+    context: Context,
+    treeUri: Uri,
+    folderName: String = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+  ): Pair<Uri, String> {
+    val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+    val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+
+    val rootDisplayName = runCatching {
+      context.contentResolver.query(
+        rootDocUri,
+        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+      }
+    }.getOrNull()
+    if (rootDisplayName.equals(folderName, ignoreCase = true) ||
+      rootDocId.trimEnd('/').endsWith("/$folderName", ignoreCase = true) ||
+      rootDocId.trimEnd('/').endsWith(":$folderName", ignoreCase = true)
+    ) {
+      return rootDocUri to rootDocId
+    }
+
+    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+    val existingSubfolder = runCatching {
+      context.contentResolver.query(
+        childrenUri,
+        arrayOf(
+          DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+          DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          DocumentsContract.Document.COLUMN_MIME_TYPE,
+        ),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+        while (cursor.moveToNext()) {
+          val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+          val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+          if (mime == DocumentsContract.Document.MIME_TYPE_DIR &&
+            name.equals(folderName, ignoreCase = true) &&
+            idIdx >= 0
+          ) {
+            val subDocId = cursor.getString(idIdx)
+            return@use DocumentsContract.buildDocumentUriUsingTree(treeUri, subDocId) to subDocId
+          }
+        }
+        null
+      }
+    }.getOrNull()
+    if (existingSubfolder != null) {
+      return existingSubfolder
+    }
+
+    val createdSubfolderUri = runCatching {
+      DocumentsContract.createDocument(
+        context.contentResolver,
+        rootDocUri,
+        DocumentsContract.Document.MIME_TYPE_DIR,
+        folderName,
+      )
+    }.getOrNull()
+    if (createdSubfolderUri != null) {
+      val createdDocId = runCatching {
+        DocumentsContract.getDocumentId(createdSubfolderUri)
+      }.getOrNull()
+      if (!createdDocId.isNullOrBlank()) {
+        return createdSubfolderUri to createdDocId
+      }
+    }
+    return rootDocUri to rootDocId
+  }
+
   fun mirrorBackupToSafTree(
     context: Context,
     sourceFile: File,
     treeUriString: String,
+    appSubfolderName: String? = null,
   ): Boolean {
     if (!sourceFile.exists() || treeUriString.isBlank()) return false
     val targetFileName = ensureDbFileName(sourceFile.name)
     return runCatching {
       val treeUri = treeUriString.toUri()
-      val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-      val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+      val (targetDirUri, targetDirDocId) = if (!appSubfolderName.isNullOrBlank()) {
+        ensureSafAppSubfolder(context, treeUri, appSubfolderName)
+      } else {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId) to rootDocId
+      }
+      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, targetDirDocId)
 
       var existingDocUri: Uri? = null
       context.contentResolver.query(
@@ -546,16 +672,22 @@ object DatabaseBackupManager {
 
       val targetDocUri = existingDocUri ?: DocumentsContract.createDocument(
         context.contentResolver,
-        parentDocUri,
+        targetDirUri,
         BACKUP_MIME_TYPE,
         targetFileName,
       ) ?: return@runCatching false
 
-      context.contentResolver.openOutputStream(targetDocUri, "wt")?.use { output ->
+      val outputStream = runCatching {
+        context.contentResolver.openOutputStream(targetDocUri, "wt")
+      }.getOrNull() ?: runCatching {
+        context.contentResolver.openOutputStream(targetDocUri, "w")
+      }.getOrNull() ?: return@runCatching false
+
+      outputStream.use { output ->
         sourceFile.inputStream().use { input ->
           input.copyTo(output)
         }
-      } ?: return@runCatching false
+      }
       true
     }.getOrDefault(false)
   }

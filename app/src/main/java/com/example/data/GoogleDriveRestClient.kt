@@ -4,6 +4,8 @@ import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -17,6 +19,7 @@ import com.google.android.gms.tasks.Tasks
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -188,7 +191,7 @@ object GoogleDriveRestClient {
       if (apiEx != null && (apiEx.statusCode == CommonStatusCodes.NETWORK_ERROR ||
           apiEx.statusCode == CommonStatusCodes.TIMEOUT)
       ) {
-        return@withContext mapAuthorizationApiException(apiEx)
+        return@withContext mapAuthorizationApiException(apiEx, context)
       }
       if (apiEx == null && (err is IOException || err.cause is IOException)) {
         return@withContext DriveAuthResult.Failed(
@@ -210,19 +213,23 @@ object GoogleDriveRestClient {
       return@withContext DriveAuthResult.Authorized(silentOutcome.accessToken)
     }
 
+    val apiEx = (authClientError as? ApiException) ?: (authClientError?.cause as? ApiException)
+    if (apiEx != null && apiEx.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+      return@withContext mapAuthorizationApiException(apiEx, context)
+    }
+
     if (pendingIntent != null || silentOutcome.recoverableIntent != null) {
       return@withContext DriveAuthResult.NeedsUserConsent(
         pendingIntent = pendingIntent,
-        fallbackSignInIntent = silentOutcome.recoverableIntent ?: buildGoogleSignInIntent(context, effectiveEmail),
+        fallbackSignInIntent = silentOutcome.recoverableIntent ?: buildGoogleSignInIntent(context, null),
       )
     }
 
-    val apiEx = (authClientError as? ApiException) ?: (authClientError?.cause as? ApiException)
     if (apiEx != null) {
       if (apiEx.statusCode == CommonStatusCodes.SIGN_IN_REQUIRED ||
         apiEx.statusCode == CommonStatusCodes.RESOLUTION_REQUIRED
       ) {
-        val signInIntent = buildGoogleSignInIntent(context, effectiveEmail)
+        val signInIntent = buildGoogleSignInIntent(context, null)
         if (signInIntent != null) {
           return@withContext DriveAuthResult.NeedsUserConsent(
             pendingIntent = null,
@@ -230,10 +237,10 @@ object GoogleDriveRestClient {
           )
         }
       }
-      return@withContext mapAuthorizationApiException(apiEx)
+      return@withContext mapAuthorizationApiException(apiEx, context)
     }
 
-    val fallbackSignIn = buildGoogleSignInIntent(context, effectiveEmail)
+    val fallbackSignIn = buildGoogleSignInIntent(context, null)
     if (fallbackSignIn != null && authClientError == null) {
       return@withContext DriveAuthResult.NeedsUserConsent(
         pendingIntent = null,
@@ -340,6 +347,25 @@ object GoogleDriveRestClient {
     }
   }
 
+  fun extractFailureFromIntent(
+    context: Context,
+    intent: Intent?,
+  ): DriveAuthResult.Failed? {
+    if (intent == null) return null
+    return try {
+      Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(intent)
+      null
+    } catch (apiEx: ApiException) {
+      if (apiEx.statusCode == CommonStatusCodes.CANCELED || apiEx.statusCode == 12501) {
+        null
+      } else {
+        mapAuthorizationApiException(apiEx, context)
+      }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
   @Suppress("DEPRECATION")
   suspend fun extractAccessTokenFromGoogleSignInResult(
     context: Context,
@@ -387,7 +413,7 @@ object GoogleDriveRestClient {
         )
       } else {
         GoogleSignInTokenResult.Failure(
-          reasonAr = mapAuthorizationApiException(apiEx).reasonAr,
+          reasonAr = mapAuthorizationApiException(apiEx, context).reasonAr,
           isCancelled = false,
         )
       }
@@ -853,7 +879,41 @@ object GoogleDriveRestClient {
     }
   }
 
-  private fun mapAuthorizationApiException(apiEx: ApiException): DriveAuthResult.Failed {
+  fun getAppSigningSha1Fingerprint(context: Context): String? {
+    return runCatching {
+      val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        context.packageManager.getPackageInfo(
+          context.packageName,
+          PackageManager.GET_SIGNING_CERTIFICATES,
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(
+          context.packageName,
+          PackageManager.GET_SIGNATURES,
+        )
+      }
+      val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        packageInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+      } else {
+        @Suppress("DEPRECATION")
+        packageInfo.signatures?.firstOrNull()?.toByteArray()
+      } ?: return@runCatching null
+
+      val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+      digest.joinToString(":") { byte -> "%02X".format(byte) }
+    }.getOrNull()
+  }
+
+  internal fun mapAuthorizationApiException(
+    apiEx: ApiException,
+    context: Context? = null,
+  ): DriveAuthResult.Failed {
+    val pkgSuffix = context?.packageName?.let { "\n• معرف التطبيق: $it" }.orEmpty()
+    val shaSuffix = context?.let { getAppSigningSha1Fingerprint(it) }
+      ?.let { "\n• بصمة SHA-1: $it" }
+      .orEmpty()
+
     return when (apiEx.statusCode) {
       CommonStatusCodes.NETWORK_ERROR,
       CommonStatusCodes.TIMEOUT -> DriveAuthResult.Failed(
@@ -863,12 +923,13 @@ object GoogleDriveRestClient {
       CommonStatusCodes.SIGN_IN_REQUIRED -> DriveAuthResult.Failed(
         reasonAr = "يلزم تسجيل الدخول وتفويض صلاحيات Google Drive من شاشة مزامنة جوجل درايف.",
       )
-      CommonStatusCodes.DEVELOPER_ERROR -> DriveAuthResult.Failed(
-        reasonAr = "تعذر إتمام تفويض Google OAuth: يرجى التأكد من تفعيل Drive API وتسجيل بصمة SHA-1 في مشروع Google Cloud أو ربط مجلد Drive السحابي الدائم (SAF).",
+      CommonStatusCodes.DEVELOPER_ERROR,
+      12500 -> DriveAuthResult.Failed(
+        reasonAr = "تعذر إتمام تفويض Google OAuth (رمز ${apiEx.statusCode}): تأكد من تفعيل Drive API وتسجيل معرف عميل Android OAuth في Google Cloud$pkgSuffix$shaSuffix\nأو استخدم الخيار السلس والجاهز مباشرة: «ربط مجلد Drive السحابي الدائم (SAF)» لحفظ نسخ (.db) داخل مجلد «$APP_DRIVE_FOLDER_NAME».",
       )
       CommonStatusCodes.API_NOT_CONNECTED,
       CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED -> DriveAuthResult.Failed(
-        reasonAr = "خدمات Google Play غير محدثة أو غير متصلة على هذا الجهاز (رمز ${apiEx.statusCode}).",
+        reasonAr = "خدمات Google Play غير محدثة أو غير متصلة على هذا الجهاز (رمز ${apiEx.statusCode}). يمكنك استخدام «ربط مجلد Drive السحابي الدائم (SAF)» مباشرة.",
       )
       else -> DriveAuthResult.Failed(
         reasonAr = "فشل تفويض Google Drive (رمز ${apiEx.statusCode}): ${apiEx.localizedMessage ?: "خطأ"}",

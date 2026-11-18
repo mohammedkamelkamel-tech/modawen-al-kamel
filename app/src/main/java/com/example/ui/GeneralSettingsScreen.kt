@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -130,6 +131,7 @@ fun GeneralSettingsScreen(
           isAuthorized = backupPrefsState.isDriveAuthorized &&
             backupPrefsState.driveErrorCategory != DriveErrorCategory.AUTH_REQUIRED,
           folderName = backupPrefsState.driveAppFolderName,
+          linkedSafFolderLabel = backupPrefsState.driveFolderLabel,
           onEditClick = { showDriveEmailDialog = true },
         )
 
@@ -472,10 +474,13 @@ fun DriveConnectedAccountCard(
   folderReady: Boolean = false,
   isAuthorized: Boolean = false,
   folderName: String = "Modawen Al-Kamel",
+  linkedSafFolderLabel: String? = null,
   onAuthorizeClick: (() -> Unit)? = null,
   onGoogleSignInClick: (() -> Unit)? = null,
+  onLinkSafFolderClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.modawenColors
+  val hasSafLink = !linkedSafFolderLabel.isNullOrBlank()
   Card(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -524,18 +529,22 @@ fun DriveConnectedAccountCard(
           )
           Text(
             text = when {
+              isAuthorized && folderReady && hasSafLink ->
+                "تفويض OAuth مفعّل + مجلد SAF مرتبط ($folderName)"
               isAuthorized && folderReady ->
                 "التفويض محفوظ ومفعّل • مجلد السحابة: $folderName"
               isAuthorized ->
                 "التفويض مفعّل • مجلد السحابة التلقائي: $folderName"
+              hasSafLink ->
+                "مجلد Drive الدائم (SAF) نشط • المجلد: $folderName"
               email.isNotBlank() ->
-                "يتطلب منح/تأكيد تفويض Google Drive • مجلد: $folderName"
+                "يتطلب تفويض OAuth أو ربط مجلد Drive السحابي الدائم (SAF)"
               else ->
                 "مجلد السحابة التلقائي: $folderName"
             },
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = if (isAuthorized) colors.creditText else colors.driveBannerSubtitle,
+            color = if (isAuthorized || hasSafLink) colors.creditText else colors.driveBannerSubtitle,
           )
         }
         IconButton(
@@ -582,6 +591,44 @@ fun DriveConnectedAccountCard(
           Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
           Spacer(modifier = Modifier.width(6.dp))
           Text("تفويض الحساب عبر Google Sign-In", fontWeight = FontWeight.SemiBold)
+        }
+      }
+      if (onLinkSafFolderClick != null) {
+        if (hasSafLink) {
+          OutlinedButton(
+            onClick = onLinkSafFolderClick,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(44.dp)
+              .testTag("card_change_drive_saf_folder_button"),
+          ) {
+            Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, tint = colors.creditText)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "مجلد SAF الدائم مرتبط ($linkedSafFolderLabel) • تغيير",
+              color = colors.creditText,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        } else {
+          Button(
+            onClick = onLinkSafFolderClick,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = CreditGreen,
+              contentColor = Color.White,
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(46.dp)
+              .testTag("card_link_drive_saf_folder_button"),
+          ) {
+            Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "ربط مجلد Drive السحابي الدائم (SAF)",
+              fontWeight = FontWeight.Bold,
+            )
+          }
         }
       }
     }

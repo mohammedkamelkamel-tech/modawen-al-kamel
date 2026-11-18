@@ -729,7 +729,41 @@ class MainViewModel(
   fun selectDriveSyncFolder(context: Context, treeUri: Uri) {
     AutoBackupPreferences.saveLinkedFolderUri(context, treeUri)
     val label = AutoBackupPreferences.getLinkedFolderLabel(context)
-    _statusMessage.value = "تم ربط مجلد مزامنة جوجل درايف: ${label ?: "مجلد المزامنة"}"
+    val current = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        DatabaseBackupManager.ensureSafAppSubfolder(
+          context = context,
+          treeUri = treeUri,
+          folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+        )
+      }
+      AutoBackupPreferences.clearDriveOfflineError(context)
+      AutoBackupScheduler.cancelPendingDriveRetry(context)
+      val updated = if (!current.isDriveSyncEnabled) {
+        current.copy(isDriveSyncEnabled = true).also {
+          settingsRepository.saveAppSettings(it)
+        }
+      } else {
+        current
+      }
+      AutoBackupScheduler.scheduleOrCancel(
+        context = context,
+        enabled = updated.isAutoLocalBackupEnabled || updated.isDriveSyncEnabled,
+        timeString = updated.autoLocalBackupTime,
+        driveSyncEnabled = updated.isDriveSyncEnabled,
+      )
+      val folderSummary =
+        "تم ربط مجلد Drive السحابي الدائم (SAF): ${label ?: "مجلد المزامنة"} وتجهيز مجلد «${GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME}» لحفظ النسخ بصيغة (.db)."
+      AutoBackupPreferences.recordSyncOutcome(
+        context = context,
+        isSuccess = true,
+        message = folderSummary,
+        isHourly = false,
+      )
+      _statusMessage.value = folderSummary
+      refreshBackupFiles(context)
+    }
   }
 
   fun clearDriveSyncFolder(context: Context) {
@@ -799,15 +833,13 @@ class MainViewModel(
   }
 
   fun launchGoogleSignInConsent(context: Context) {
-    val targetEmail = (uiState.value as? UiState.Success)?.data?.appSettings?.driveAccountEmail
-      ?.takeIf { it.isNotBlank() }
     if (!NetworkConnectivityHelper.isInternetConnected(context)) {
       val msg = "لا يوجد اتصال بالإنترنت حالياً لإتمام تسجيل الدخول وتفويض Google Drive."
       AutoBackupPreferences.markDriveOfflineRetryPending(context, msg, retryWhenConnected = false)
       _statusMessage.value = msg
       return
     }
-    val signInIntent = GoogleDriveRestClient.buildGoogleSignInIntent(context, targetEmail)
+    val signInIntent = GoogleDriveRestClient.buildGoogleSignInIntent(context, null)
     if (signInIntent != null) {
       AutoBackupPreferences.clearDriveOfflineError(context)
       _pendingDriveSignInIntent.value = signInIntent
@@ -822,8 +854,11 @@ class MainViewModel(
 
     viewModelScope.launch {
       if (!NetworkConnectivityHelper.isInternetConnected(context)) {
-        _statusMessage.value =
+        _statusMessage.value = if (AutoBackupPreferences.hasLinkedFolderUri(context)) {
+          "تم حفظ حساب جوجل، ومجلد SAF الدائم نشط للنسخ التلقائي بدون إنترنت."
+        } else {
           "تم حفظ حساب جوجل درايف. سيتم التحقق من إنشاء مجلد «${GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME}» فور توفر الإنترنت."
+        }
         return@launch
       }
 
@@ -841,11 +876,13 @@ class MainViewModel(
               errorMessage = auth.reasonAr,
               retryWhenConnected = true,
             )
-          } else {
+          } else if (!AutoBackupPreferences.hasLinkedFolderUri(context)) {
             AutoBackupPreferences.markDriveAuthRequired(
               context = context,
               errorMessage = auth.reasonAr,
             )
+          } else {
+            AutoBackupPreferences.clearDriveOfflineError(context)
           }
           _statusMessage.value = auth.reasonAr
         }
@@ -876,13 +913,18 @@ class MainViewModel(
           ensureFolderAndNotify(context, silentToken)
           return@launch
         }
+        val intentFailure = GoogleDriveRestClient.extractFailureFromIntent(context, data)
         pendingPostAuthAction = PendingPostAuthAction.NONE
-        val cancelMsg =
-          "لم يكتمل تفويض الوصول إلى Google Drive. اضغط «تفويض Google Drive الآن» أو «ربط عبر حساب Google» لإتمام منح الصلاحية الدائمة."
-        AutoBackupPreferences.markDriveAuthRequired(
-          context = context,
-          errorMessage = cancelMsg,
-        )
+        val cancelMsg = intentFailure?.reasonAr
+          ?: "لم يكتمل تفويض الوصول إلى Google Drive. يمكنك إعادة المحاولة أو استخدام «ربط مجلد Drive السحابي الدائم (SAF)» مباشرة دون الحاجة لتفويض OAuth."
+        if (!AutoBackupPreferences.hasLinkedFolderUri(context)) {
+          AutoBackupPreferences.markDriveAuthRequired(
+            context = context,
+            errorMessage = cancelMsg,
+          )
+        } else {
+          AutoBackupPreferences.clearDriveOfflineError(context)
+        }
         _statusMessage.value = cancelMsg
       }
       return
@@ -896,10 +938,12 @@ class MainViewModel(
     }.onFailure { err ->
       pendingPostAuthAction = PendingPostAuthAction.NONE
       val msg = "تعذر إتمام تفويض Google Drive: ${err.localizedMessage ?: "خطأ"}"
-      AutoBackupPreferences.markDriveAuthRequired(
-        context = context,
-        errorMessage = msg,
-      )
+      if (!AutoBackupPreferences.hasLinkedFolderUri(context)) {
+        AutoBackupPreferences.markDriveAuthRequired(
+          context = context,
+          errorMessage = msg,
+        )
+      }
       _statusMessage.value = msg
     }
   }
@@ -917,8 +961,13 @@ class MainViewModel(
           return@launch
         }
         pendingPostAuthAction = PendingPostAuthAction.NONE
-        val cancelMsg = "تم إلغاء اختيار حساب Google أو منح صلاحية Google Drive."
-        AutoBackupPreferences.markDriveAuthRequired(context, cancelMsg)
+        val cancelMsg =
+          "تم إلغاء اختيار حساب Google أو منح صلاحية Google Drive. يمكنك استخدام «ربط مجلد Drive السحابي الدائم (SAF)» كبديل مباشر."
+        if (!AutoBackupPreferences.hasLinkedFolderUri(context)) {
+          AutoBackupPreferences.markDriveAuthRequired(context, cancelMsg)
+        } else {
+          AutoBackupPreferences.clearDriveOfflineError(context)
+        }
         _statusMessage.value = cancelMsg
         return@launch
       }
@@ -938,7 +987,11 @@ class MainViewModel(
         }
         is GoogleSignInTokenResult.Failure -> {
           pendingPostAuthAction = PendingPostAuthAction.NONE
-          AutoBackupPreferences.markDriveAuthRequired(context, extracted.reasonAr)
+          if (!AutoBackupPreferences.hasLinkedFolderUri(context)) {
+            AutoBackupPreferences.markDriveAuthRequired(context, extracted.reasonAr)
+          } else {
+            AutoBackupPreferences.clearDriveOfflineError(context)
+          }
           _statusMessage.value = extracted.reasonAr
         }
       }

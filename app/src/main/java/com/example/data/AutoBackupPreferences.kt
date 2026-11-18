@@ -168,6 +168,10 @@ object AutoBackupPreferences {
     return getLinkedFolderUri(context)?.let { formatTreeFolderLabel(it) }
   }
 
+  fun hasLinkedFolderUri(context: Context): Boolean {
+    return !getLinkedFolderUri(context).isNullOrBlank()
+  }
+
   fun setHourlySyncEnabled(context: Context, enabled: Boolean) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putBoolean(KEY_HOURLY_SYNC_ENABLED, enabled)
@@ -304,11 +308,16 @@ object AutoBackupPreferences {
   }
 
   private fun takePersistableReadWritePermission(context: Context, uri: Uri) {
+    val combined = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     runCatching {
-      context.contentResolver.takePersistableUriPermission(
-        uri,
-        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-      )
+      context.contentResolver.takePersistableUriPermission(uri, combined)
+    }.onFailure {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      }
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
     }
   }
 

@@ -1163,4 +1163,199 @@ class ModawenDatabaseTest {
     com.example.data.DriveAuthTokenManager.clearAll(context)
     com.example.data.AutoBackupPreferences.clearDriveOfflineError(context)
   }
+
+  @Test
+  fun oauthDiagnostics_developerErrorIncludesPackageAndSha1AndSafGuidance() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val devError = com.google.android.gms.common.api.ApiException(
+      com.google.android.gms.common.api.Status(
+        com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR,
+      )
+    )
+    val mappedDev = com.example.data.GoogleDriveRestClient.mapAuthorizationApiException(devError, context)
+    assertTrue(mappedDev.reasonAr.contains(context.packageName))
+    assertTrue(mappedDev.reasonAr.contains("SAF"))
+    assertTrue(mappedDev.reasonAr.contains(com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME))
+    assertEquals(false, mappedDev.isRecoverableOffline)
+
+    val signInFailed = com.google.android.gms.common.api.ApiException(
+      com.google.android.gms.common.api.Status(12500)
+    )
+    val mappedSignIn = com.example.data.GoogleDriveRestClient.mapAuthorizationApiException(signInFailed, context)
+    assertTrue(mappedSignIn.reasonAr.contains("12500"))
+    assertTrue(mappedSignIn.reasonAr.contains("SAF"))
+
+    // التأكد من عدم حدوث انهيار عند استخراج بصمة SHA-1 أو تحليل Intent فارغ
+    com.example.data.GoogleDriveRestClient.getAppSigningSha1Fingerprint(context)
+    assertEquals(null, com.example.data.GoogleDriveRestClient.extractFailureFromIntent(context, null))
+  }
+
+  @Test
+  fun safPermanentFolder_zeroOAuthBackup_writesDbInsideModawenSubfolder() = runTest {
+    val app = ApplicationProvider.getApplicationContext<ModawenApplication>()
+    val rootDir = java.io.File(app.cacheDir, "fake_saf_root_${System.currentTimeMillis()}").apply {
+      mkdirs()
+    }
+    val authority = "com.example.test.safdocs"
+    val providerInfo = android.content.pm.ProviderInfo().apply {
+      this.authority = authority
+      this.grantUriPermissions = true
+      this.exported = true
+    }
+    val provider = FakeSafDocumentsProvider(rootDir).apply {
+      attachInfo(app, providerInfo)
+    }
+    org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, provider)
+
+    val treeUri = android.provider.DocumentsContract.buildTreeDocumentUri(authority, "root")
+    try {
+      com.example.data.DriveAuthTokenManager.clearAll(app)
+      com.example.data.AutoBackupPreferences.clearDriveOfflineError(app)
+      com.example.data.AutoBackupPreferences.saveLinkedFolderUri(app, treeUri)
+      assertTrue(com.example.data.AutoBackupPreferences.hasLinkedFolderUri(app))
+
+      // ضمان عدم بقاء خطأ OAuth عائقاً عند تنفيذ النسخ الاحتياطي عبر SAF الدائم
+      val sourceSnapshot = com.example.data.DatabaseBackupManager.createLocalBackup(app, db)
+      val mirroredOk = com.example.data.DatabaseBackupManager.mirrorBackupToSafTree(
+        context = app,
+        sourceFile = sourceSnapshot.file,
+        treeUriString = treeUri.toString(),
+        appSubfolderName = com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+      )
+      assertTrue(mirroredOk)
+
+      val expectedSubdir = java.io.File(
+        rootDir,
+        com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+      )
+      assertTrue("Modawen Al-Kamel subfolder must be created inside SAF root", expectedSubdir.isDirectory)
+      val storedDbFiles = expectedSubdir.listFiles()?.filter { it.name.endsWith(".db") }.orEmpty()
+      assertTrue("Mirrored .db file must exist in SAF subfolder", storedDbFiles.any { it.name == sourceSnapshot.name })
+
+      // تنفيذ BackupExecutionCoordinator بدون OAuth وبوجود SAF الدائم يجب أن ينجح ويعيد driveUploaded = true
+      val coordResult = com.example.data.BackupExecutionCoordinator.executeScheduledBackupWithResult(
+        context = app,
+        forceDriveSync = true,
+      )
+      assertTrue(coordResult.success)
+      assertTrue(coordResult.driveUploaded)
+      assertEquals(false, coordResult.driveAuthMissing)
+      assertEquals(com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME, coordResult.folderName)
+
+      val prefsAfter = com.example.data.AutoBackupPreferences.getState(app)
+      assertEquals(com.example.data.DriveErrorCategory.NONE, prefsAfter.driveErrorCategory)
+      assertEquals(true, prefsAfter.lastSyncIsSuccess)
+
+      val candidates = com.example.data.DatabaseBackupManager.listGoogleDriveRestoreCandidates(app)
+      assertTrue(candidates.any { it.name == sourceSnapshot.name && it.sourceLabel.contains("Modawen Al-Kamel") })
+      sourceSnapshot.file.delete()
+    } finally {
+      com.example.data.AutoBackupPreferences.clearLinkedFolderUri(app)
+      com.example.data.AutoBackupPreferences.clearDriveOfflineError(app)
+      rootDir.deleteRecursively()
+    }
+  }
+}
+
+private class FakeSafDocumentsProvider(
+  private val rootDir: java.io.File,
+) : android.provider.DocumentsProvider() {
+
+  override fun onCreate(): Boolean = true
+
+  private fun resolveDocFile(documentId: String): java.io.File {
+    if (documentId == "root" || documentId.isBlank()) return rootDir
+    return java.io.File(rootDir, documentId)
+  }
+
+  private fun toDocId(file: java.io.File): String {
+    if (file.canonicalPath == rootDir.canonicalPath) return "root"
+    return file.relativeTo(rootDir).path
+  }
+
+  private fun appendRow(cursor: android.database.MatrixCursor, file: java.io.File) {
+    val isDir = file.isDirectory
+    val mime = if (isDir) {
+      android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+    } else {
+      com.example.data.DatabaseBackupManager.BACKUP_MIME_TYPE
+    }
+    val flags = if (isDir) {
+      android.provider.DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE
+    } else {
+      android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE
+    }
+    cursor.newRow()
+      .add(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, toDocId(file))
+      .add(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME, if (file == rootDir) "DriveRoot" else file.name)
+      .add(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE, mime)
+      .add(android.provider.DocumentsContract.Document.COLUMN_SIZE, if (isDir) 0L else file.length())
+      .add(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED, file.lastModified())
+      .add(android.provider.DocumentsContract.Document.COLUMN_FLAGS, flags)
+  }
+
+  override fun queryRoots(projection: Array<out String>?): android.database.Cursor {
+    val cols = projection ?: arrayOf(
+      android.provider.DocumentsContract.Root.COLUMN_ROOT_ID,
+      android.provider.DocumentsContract.Root.COLUMN_DOCUMENT_ID,
+      android.provider.DocumentsContract.Root.COLUMN_TITLE,
+    )
+    return android.database.MatrixCursor(cols)
+  }
+
+  override fun queryDocument(documentId: String, projection: Array<out String>?): android.database.Cursor {
+    val cols = arrayOf(
+      android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+      android.provider.DocumentsContract.Document.COLUMN_SIZE,
+      android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+      android.provider.DocumentsContract.Document.COLUMN_FLAGS,
+    )
+    return android.database.MatrixCursor(cols).apply {
+      val f = resolveDocFile(documentId)
+      if (f.exists()) appendRow(this, f)
+    }
+  }
+
+  override fun queryChildDocuments(
+    parentDocumentId: String,
+    projection: Array<out String>?,
+    sortOrder: String?,
+  ): android.database.Cursor {
+    val cols = arrayOf(
+      android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+      android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+      android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+      android.provider.DocumentsContract.Document.COLUMN_SIZE,
+      android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+      android.provider.DocumentsContract.Document.COLUMN_FLAGS,
+    )
+    return android.database.MatrixCursor(cols).apply {
+      val dir = resolveDocFile(parentDocumentId)
+      dir.listFiles()?.forEach { appendRow(this, it) }
+    }
+  }
+
+  override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+    val parent = resolveDocFile(parentDocumentId).apply { mkdirs() }
+    val target = java.io.File(parent, displayName)
+    if (mimeType == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+      target.mkdirs()
+    } else {
+      target.parentFile?.mkdirs()
+      if (!target.exists()) target.createNewFile()
+    }
+    return toDocId(target)
+  }
+
+  override fun openDocument(
+    documentId: String,
+    mode: String,
+    signal: android.os.CancellationSignal?,
+  ): android.os.ParcelFileDescriptor {
+    val file = resolveDocFile(documentId)
+    val pfdMode = android.os.ParcelFileDescriptor.parseMode(mode)
+    return android.os.ParcelFileDescriptor.open(file, pfdMode)
+  }
 }

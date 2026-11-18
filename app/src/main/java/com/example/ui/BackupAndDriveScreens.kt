@@ -440,6 +440,10 @@ fun DriveSyncScreen(
               requestNotificationPermissionIfNeeded()
               viewModel.launchGoogleSignInConsent(context)
             },
+            onLinkSafFolder = {
+              requestNotificationPermissionIfNeeded()
+              syncFolderLauncher.launch(DatabaseBackupManager.getSuggestedDriveSafInitialUri())
+            },
             onRetryNow = { viewModel.runBackgroundDriveSyncNow(context) },
             onDismiss = { AutoBackupPreferences.clearDriveOfflineError(context) },
           )
@@ -454,6 +458,7 @@ fun DriveSyncScreen(
           folderReady = backupPrefsState.driveAppFolderId != null,
           isAuthorized = isDriveAuthActive,
           folderName = backupPrefsState.driveAppFolderName,
+          linkedSafFolderLabel = backupPrefsState.driveFolderLabel,
           onAuthorizeClick = {
             requestNotificationPermissionIfNeeded()
             viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
@@ -461,6 +466,10 @@ fun DriveSyncScreen(
           onGoogleSignInClick = {
             requestNotificationPermissionIfNeeded()
             viewModel.launchGoogleSignInConsent(context)
+          },
+          onLinkSafFolderClick = {
+            requestNotificationPermissionIfNeeded()
+            syncFolderLauncher.launch(DatabaseBackupManager.getSuggestedDriveSafInitialUri())
           },
         )
 
@@ -785,15 +794,17 @@ fun DriveSyncScreen(
                   }
                 } else {
                   OutlinedButton(
-                    onClick = { syncFolderLauncher.launch(null) },
+                    onClick = {
+                      syncFolderLauncher.launch(DatabaseBackupManager.getSuggestedDriveSafInitialUri())
+                    },
                     modifier = Modifier
                       .fillMaxWidth()
-                      .height(44.dp)
+                      .height(46.dp)
                       .testTag("link_drive_folder_button"),
                   ) {
                     Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("تحديد مجلد المزامنة التلقائية الدائم (SAF / Drive)")
+                    Text("ربط مجلد Drive السحابي الدائم (SAF)")
                   }
                 }
 
@@ -1110,6 +1121,7 @@ private fun DriveSyncAlertBanner(
   errorTimestamp: Long?,
   onAuthorizeNow: () -> Unit,
   onSignInWithGoogle: () -> Unit,
+  onLinkSafFolder: () -> Unit,
   onRetryNow: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -1168,6 +1180,24 @@ private fun DriveSyncAlertBanner(
         )
       }
       if (isAuthError) {
+        Button(
+          onClick = onLinkSafFolder,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = RestoreGreen,
+            contentColor = Color.White,
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .testTag("banner_link_drive_saf_folder_button"),
+        ) {
+          Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "ربط مجلد Drive السحابي الدائم (SAF) كبديل مباشر",
+            fontWeight = FontWeight.Bold,
+          )
+        }
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1184,7 +1214,7 @@ private fun DriveSyncAlertBanner(
           ) {
             Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
             Spacer(modifier = Modifier.width(6.dp))
-            Text("تفويض الآن")
+            Text("تفويض OAuth")
           }
           OutlinedButton(
             onClick = onSignInWithGoogle,
