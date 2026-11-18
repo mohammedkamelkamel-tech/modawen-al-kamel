@@ -843,11 +843,12 @@ class ModawenDatabaseTest {
 
     val uploadMetaObj = org.json.JSONObject(
       com.example.data.GoogleDriveRestClient.buildUploadMetadataJson(
-        fileName = "modawen_drive_2026_11_18.db",
+        fileName = "Modawen_AlKamel_Drive_2026-11-18.db.bin",
         parentFolderId = "folder_abc_123",
       )
     )
-    assertEquals("modawen_drive_2026_11_18.db", uploadMetaObj.getString("name"))
+    assertEquals("Modawen_AlKamel_Drive_2026-11-18.db", uploadMetaObj.getString("name"))
+    assertEquals(com.example.data.DatabaseBackupManager.BACKUP_MIME_TYPE, uploadMetaObj.getString("mimeType"))
     assertEquals("folder_abc_123", uploadMetaObj.getJSONArray("parents").getString(0))
 
     val searchJson = """
@@ -857,13 +858,15 @@ class ModawenDatabaseTest {
 
     val listJson = """
       {"files":[
-        {"id":"f1","name":"modawen_drive_2026_11_18.db","size":"24576","modifiedTime":"2026-11-18T10:15:30.000Z"},
-        {"id":"f2","name":"other_note.txt","size":"100","modifiedTime":"2026-11-18T10:00:00Z"}
+        {"id":"f1","name":"Modawen_AlKamel_Drive_2026-11-18.db","size":"24576","modifiedTime":"2026-11-18T10:15:30.000Z"},
+        {"id":"f2","name":"modawen_other_note.txt","size":"100","modifiedTime":"2026-11-18T10:00:00Z"},
+        {"id":"f3","name":"modawen_backup.zip","size":"500","modifiedTime":"2026-11-18T09:00:00Z"}
       ]}
     """.trimIndent()
     val remoteFiles = com.example.data.GoogleDriveRestClient.parseRemoteFilesJson(listJson)
     assertEquals(1, remoteFiles.size)
     assertEquals("f1", remoteFiles.first().id)
+    assertTrue(remoteFiles.first().name.endsWith(".db"))
     assertEquals(24576L, remoteFiles.first().sizeBytes)
     assertTrue(remoteFiles.first().modifiedTimeMillis > 0L)
 
@@ -877,5 +880,71 @@ class ModawenDatabaseTest {
     val serverFailure = com.example.data.GoogleDriveRestClient.mapHttpFailure(503, "")
     assertTrue(serverFailure.isNetworkError)
     assertTrue(serverFailure.reasonAr.contains("503"))
+  }
+
+  @Test
+  fun unifiedBackupFormat_allLocalAndDriveBackupsAreExclusivelyDb() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. التحقق من توحيد التسمية والامتداد (.db) لجميع أنواع النسخ الاحتياطي
+    val localName = com.example.data.DatabaseBackupManager.buildLocalBackupFileName()
+    val safName = com.example.data.DatabaseBackupManager.buildSafExportFileName()
+    val restoreName = com.example.data.DatabaseBackupManager.buildRestorePointFileName("manual")
+    val driveDailyName = com.example.data.DatabaseBackupManager.buildDriveBackupFileName(
+      com.example.model.SyncFrequency.DAILY
+    )
+    val driveMonthlyName = com.example.data.DatabaseBackupManager.buildDriveBackupFileName(
+      com.example.model.SyncFrequency.MONTHLY
+    )
+
+    listOf(localName, safName, restoreName, driveDailyName, driveMonthlyName).forEach { name ->
+      assertTrue("Backup name $name must start with Modawen_AlKamel", name.startsWith("Modawen_AlKamel_"))
+      assertTrue("Backup name $name must end strictly with .db", name.endsWith(".db"))
+    }
+
+    // 2. التحقق من معالجة وتصحيح أي امتدادات دخيلة أو مزدوجة مثل (.bin / .zip / .json)
+    assertEquals(
+      "Modawen_AlKamel_2026.db",
+      com.example.data.DatabaseBackupManager.ensureDbFileName("Modawen_AlKamel_2026.db.bin"),
+    )
+    assertEquals(
+      "Modawen_AlKamel_2026.db",
+      com.example.data.DatabaseBackupManager.ensureDbFileName("Modawen_AlKamel_2026.json"),
+    )
+    assertEquals(
+      "Modawen_AlKamel_2026.db",
+      com.example.data.DatabaseBackupManager.ensureDbFileName("Modawen_AlKamel_2026.zip"),
+    )
+    assertEquals(
+      "Modawen_AlKamel_2026.db",
+      com.example.data.DatabaseBackupManager.ensureDbFileName("Modawen_AlKamel_2026"),
+    )
+
+    // 3. التحقق من الإنشاء الفعلي وحصر العرض على ملفات .db فقط
+    val createdLocal = com.example.data.DatabaseBackupManager.createLocalBackup(context, db)
+    assertTrue(createdLocal.name.endsWith(".db"))
+    val createdRestore = com.example.data.DatabaseBackupManager.createRestorePoint(context, db, reason = "test")
+    assertTrue(createdRestore.name.endsWith(".db"))
+    val createdDrive = com.example.data.DatabaseBackupManager.createDriveSyncSnapshot(
+      context,
+      db,
+      com.example.model.SyncFrequency.DAILY,
+    )
+    assertTrue(createdDrive.name.endsWith(".db"))
+
+    val strayZipFile = java.io.File(createdLocal.file.parentFile, "stray_backup.zip").apply {
+      writeText("not a db")
+    }
+    try {
+      val localEntries = com.example.data.DatabaseBackupManager.listLocalBackups(context)
+      assertTrue(localEntries.any { it.name == createdLocal.name })
+      assertTrue(localEntries.all { it.name.endsWith(".db") })
+      assertTrue(localEntries.none { it.name == strayZipFile.name })
+    } finally {
+      strayZipFile.delete()
+      createdLocal.file.delete()
+      createdRestore.file.delete()
+      createdDrive.file.delete()
+    }
   }
 }

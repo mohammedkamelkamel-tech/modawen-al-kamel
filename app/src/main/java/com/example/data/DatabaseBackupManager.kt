@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.example.ModawenApplication
@@ -43,11 +44,63 @@ data class CloudBackupFileItem(
  */
 object DatabaseBackupManager {
 
+  const val BACKUP_EXTENSION = ".db"
+  const val BACKUP_MIME_TYPE = "application/x-sqlite3"
+  const val APP_FILE_PREFIX = "Modawen_AlKamel"
+
   private const val BACKUPS_DIR = "backups"
   private const val RESTORE_POINTS_DIR = "restore_points"
   private const val DRIVE_SYNC_DIR = "drive_sync"
   private const val SQLITE_HEADER = "SQLite format 3\u0000"
   private const val MAX_RESTORE_POINTS = 15
+
+  fun hasDbExtension(fileName: String): Boolean {
+    return fileName.trim().endsWith(BACKUP_EXTENSION, ignoreCase = true)
+  }
+
+  fun ensureDbFileName(rawName: String): String {
+    var clean = rawName.trim().ifBlank { "${APP_FILE_PREFIX}_Backup" }
+    while (clean.endsWith(".bin", ignoreCase = true)) {
+      clean = clean.dropLast(4)
+    }
+    if (hasDbExtension(clean)) {
+      return clean.dropLast(BACKUP_EXTENSION.length) + BACKUP_EXTENSION
+    }
+    val nonDbSuffixes = listOf(".json", ".zip", ".bak", ".backup", ".txt", ".sqlite3", ".sqlite", ".tmp")
+    val matchedSuffix = nonDbSuffixes.firstOrNull { clean.endsWith(it, ignoreCase = true) }
+    val stem = if (matchedSuffix != null) clean.dropLast(matchedSuffix.length) else clean
+    return "$stem$BACKUP_EXTENSION"
+  }
+
+  fun buildLocalBackupFileName(
+    prefix: String = "${APP_FILE_PREFIX}_Local",
+    timestampMillis: Long = System.currentTimeMillis(),
+  ): String {
+    val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date(timestampMillis))
+    return "${prefix}_$stamp$BACKUP_EXTENSION"
+  }
+
+  fun buildSafExportFileName(timestampMillis: Long = System.currentTimeMillis()): String {
+    val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date(timestampMillis))
+    return "${APP_FILE_PREFIX}_Backup_$stamp$BACKUP_EXTENSION"
+  }
+
+  fun buildRestorePointFileName(
+    reason: String = "auto",
+    timestampMillis: Long = System.currentTimeMillis(),
+  ): String {
+    val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(Date(timestampMillis))
+    return "${APP_FILE_PREFIX}_Restore_${reason}_$stamp$BACKUP_EXTENSION"
+  }
+
+  fun buildDriveBackupFileName(
+    frequency: SyncFrequency,
+    timestampMillis: Long = System.currentTimeMillis(),
+  ): String {
+    val pattern = if (frequency == SyncFrequency.MONTHLY) "yyyy-MM" else "yyyy-MM-dd"
+    val stamp = SimpleDateFormat(pattern, Locale.US).format(Date(timestampMillis))
+    return "${APP_FILE_PREFIX}_Drive_$stamp$BACKUP_EXTENSION"
+  }
 
   fun checkpointDatabase(database: ModawenDatabase) {
     runCatching {
@@ -60,13 +113,12 @@ object DatabaseBackupManager {
   fun createLocalBackup(
     context: Context,
     database: ModawenDatabase,
-    prefix: String = "modawen_backup",
+    prefix: String = "${APP_FILE_PREFIX}_Local",
   ): BackupFileEntry {
     checkpointDatabase(database)
     val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
     val backupsDir = File(context.filesDir, BACKUPS_DIR).apply { mkdirs() }
-    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-    val targetFile = File(backupsDir, "${prefix}_$stamp.db")
+    val targetFile = File(backupsDir, buildLocalBackupFileName(prefix = prefix))
     if (dbFile.exists()) {
       dbFile.copyTo(targetFile, overwrite = true)
     } else {
@@ -89,8 +141,7 @@ object DatabaseBackupManager {
     checkpointDatabase(database)
     val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
     val restoreDir = File(context.filesDir, RESTORE_POINTS_DIR).apply { mkdirs() }
-    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-    val targetFile = File(restoreDir, "restore_${reason}_$stamp.db")
+    val targetFile = File(restoreDir, buildRestorePointFileName(reason = reason))
     if (dbFile.exists()) {
       dbFile.copyTo(targetFile, overwrite = true)
     } else {
@@ -109,7 +160,7 @@ object DatabaseBackupManager {
   fun listLocalBackups(context: Context): List<BackupFileEntry> {
     val dir = File(context.filesDir, BACKUPS_DIR)
     return dir.listFiles()
-      ?.filter { it.isFile }
+      ?.filter { it.isFile && hasDbExtension(it.name) }
       ?.sortedByDescending { it.lastModified() }
       ?.map {
         BackupFileEntry(
@@ -125,7 +176,7 @@ object DatabaseBackupManager {
   fun listRestorePoints(context: Context): List<BackupFileEntry> {
     val dir = File(context.filesDir, RESTORE_POINTS_DIR)
     return dir.listFiles()
-      ?.filter { it.isFile }
+      ?.filter { it.isFile && hasDbExtension(it.name) }
       ?.sortedByDescending { it.lastModified() }
       ?.map {
         BackupFileEntry(
@@ -165,11 +216,14 @@ object DatabaseBackupManager {
     sourceFile: File,
     createUndoSnapshot: Boolean = true,
   ) {
+    require(hasDbExtension(sourceFile.name)) {
+      "صيغة الملف غير مدعومة: يجب أن يكون ملف النسخة الاحتياطية بصيغة (.db) حصراً"
+    }
     require(sourceFile.exists() && sourceFile.length() >= 16) {
       "ملف النسخة الاحتياطية غير صالح أو فارغ"
     }
     require(isValidSqliteFile(sourceFile)) {
-      "الملف المحدد ليس قاعدة بيانات صالحة لتطبيق مدونة الكامل"
+      "الملف المحدد ليس قاعدة بيانات صالحة بصيغة SQLite (.db) لتطبيق مدونة الكامل"
     }
 
     if (createUndoSnapshot) {
@@ -193,7 +247,13 @@ object DatabaseBackupManager {
     database: ModawenDatabase,
     sourceUri: Uri,
   ) {
-    val tempFile = File(context.cacheDir, "pending_restore_${System.currentTimeMillis()}.db")
+    val displayName = queryDisplayName(context, sourceUri)
+    if (!displayName.isNullOrBlank() && displayName.contains('.') && !hasDbExtension(displayName)) {
+      throw IllegalArgumentException(
+        "صيغة الملف ($displayName) غير مدعومة. يجب اختيار ملف نسخة احتياطية بصيغة (.db) حصراً."
+      )
+    }
+    val tempFile = File(context.cacheDir, "pending_restore_${System.currentTimeMillis()}$BACKUP_EXTENSION")
     try {
       context.contentResolver.openInputStream(sourceUri)?.use { input ->
         tempFile.outputStream().use { output ->
@@ -215,9 +275,7 @@ object DatabaseBackupManager {
     checkpointDatabase(database)
     val dbFile = context.getDatabasePath(ModawenDatabase.DATABASE_NAME)
     val syncDir = File(context.filesDir, DRIVE_SYNC_DIR).apply { mkdirs() }
-    val pattern = if (frequency == SyncFrequency.MONTHLY) "yyyy_MM" else "yyyy_MM_dd"
-    val stamp = SimpleDateFormat(pattern, Locale.US).format(Date())
-    val fileName = "modawen_drive_$stamp.db"
+    val fileName = buildDriveBackupFileName(frequency)
     val targetFile = File(syncDir, fileName)
     if (dbFile.exists()) {
       dbFile.copyTo(targetFile, overwrite = true)
@@ -236,7 +294,7 @@ object DatabaseBackupManager {
   fun listDriveSyncSnapshots(context: Context): List<BackupFileEntry> {
     val dir = File(context.filesDir, DRIVE_SYNC_DIR)
     return dir.listFiles()
-      ?.filter { it.isFile }
+      ?.filter { it.isFile && hasDbExtension(it.name) }
       ?.sortedByDescending { it.lastModified() }
       ?.map {
         BackupFileEntry(
@@ -333,7 +391,7 @@ object DatabaseBackupManager {
             val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
             val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
-            if (!name.endsWith(".db", ignoreCase = true) && !name.contains("modawen", ignoreCase = true)) {
+            if (!hasDbExtension(name)) {
               continue
             }
             val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
@@ -401,6 +459,7 @@ object DatabaseBackupManager {
     treeUriString: String,
   ): Boolean {
     if (!sourceFile.exists() || treeUriString.isBlank()) return false
+    val targetFileName = ensureDbFileName(sourceFile.name)
     return runCatching {
       val treeUri = treeUriString.toUri()
       val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -421,7 +480,7 @@ object DatabaseBackupManager {
         val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
         val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
         while (cursor.moveToNext()) {
-          if (nameIdx >= 0 && idIdx >= 0 && cursor.getString(nameIdx) == sourceFile.name) {
+          if (nameIdx >= 0 && idIdx >= 0 && cursor.getString(nameIdx) == targetFileName) {
             val docId = cursor.getString(idIdx)
             existingDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
             break
@@ -432,8 +491,8 @@ object DatabaseBackupManager {
       val targetDocUri = existingDocUri ?: DocumentsContract.createDocument(
         context.contentResolver,
         parentDocUri,
-        "application/octet-stream",
-        sourceFile.name,
+        BACKUP_MIME_TYPE,
+        targetFileName,
       ) ?: return@runCatching false
 
       context.contentResolver.openOutputStream(targetDocUri, "wt")?.use { output ->
@@ -450,10 +509,13 @@ object DatabaseBackupManager {
     file: File,
     preferGoogleDrive: Boolean = false,
   ) {
+    require(hasDbExtension(file.name)) {
+      "يمكن مشاركة ملفات النسخ الاحتياطي بصيغة (.db) فقط"
+    }
     val authority = "${context.packageName}.fileprovider"
     val uri = FileProvider.getUriForFile(context, authority, file)
     val baseIntent = Intent(Intent.ACTION_SEND).apply {
-      type = "application/octet-stream"
+      type = "*/*"
       putExtra(Intent.EXTRA_STREAM, uri)
       putExtra(Intent.EXTRA_SUBJECT, file.name)
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -513,6 +575,15 @@ object DatabaseBackupManager {
     if (files.size > keepCount) {
       files.drop(keepCount).forEach { it.delete() }
     }
+  }
+
+  private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+      }
+    }.getOrNull() ?: uri.lastPathSegment
   }
 
   private fun isPackageInstalled(context: Context, packageName: String): Boolean {

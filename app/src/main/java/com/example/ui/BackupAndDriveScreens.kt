@@ -117,7 +117,7 @@ fun LocalBackupScreen(
   var pendingRestoreFile by remember { mutableStateOf<BackupFileEntry?>(null) }
 
   val exportLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    contract = ActivityResultContracts.CreateDocument(DatabaseBackupManager.BACKUP_MIME_TYPE),
   ) { uri: Uri? ->
     if (uri != null) {
       viewModel.exportBackupToUri(context, uri)
@@ -165,16 +165,15 @@ fun LocalBackupScreen(
       ) {
         // البطاقة 1: عمل نسخة احتياطية
         BackupActionCard(
-          title = "عمل نسخة احتياطية من قاعدة البيانات",
-          buttonText = "حفظ قاعدة البيانات على ذاكرة الهاتف",
+          title = "عمل نسخة احتياطية من قاعدة البيانات (.db)",
+          buttonText = "حفظ قاعدة البيانات بصيغة (.db) على ذاكرة الهاتف",
           buttonColor = ModawenBlue,
           testTag = "create_local_backup_button",
           onClick = { viewModel.createLocalBackup(context) },
           secondaryContent = {
             OutlinedButton(
               onClick = {
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                exportLauncher.launch("modawen_alkamel_$stamp.db")
+                exportLauncher.launch(DatabaseBackupManager.buildSafExportFileName())
               },
               modifier = Modifier
                 .fillMaxWidth()
@@ -182,7 +181,7 @@ fun LocalBackupScreen(
             ) {
               Icon(imageVector = Icons.Default.Download, contentDescription = null)
               Spacer(modifier = Modifier.width(8.dp))
-              Text("حفظ نسخة في مجلد الجهاز (SAF)")
+              Text("حفظ نسخة (.db) في مجلد الجهاز (SAF)")
             }
           },
         )

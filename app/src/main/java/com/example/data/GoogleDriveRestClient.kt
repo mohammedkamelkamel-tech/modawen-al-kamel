@@ -83,7 +83,7 @@ object GoogleDriveRestClient {
   private const val DRIVE_UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files"
   private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
   private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-  private val BINARY_MEDIA_TYPE = "application/octet-stream".toMediaType()
+  private val SQLITE_DB_MEDIA_TYPE = DatabaseBackupManager.BACKUP_MIME_TYPE.toMediaType()
 
   private val httpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
@@ -274,25 +274,28 @@ object GoogleDriveRestClient {
       return@withContext DriveOperationResult.Failure("ملف النسخة الاحتياطية غير صالح أو غير موجود للرفع.")
     }
 
+    val targetDbName = DatabaseBackupManager.ensureDbFileName(sourceFile.name)
+
     try {
       val existingFileId = findExistingFileInFolder(
         accessToken = accessToken,
         folderId = folderId,
-        fileName = sourceFile.name,
+        fileName = targetDbName,
       )
 
       val metadataJson = if (existingFileId != null) {
         JSONObject().apply {
-          put("name", sourceFile.name)
+          put("name", targetDbName)
+          put("mimeType", DatabaseBackupManager.BACKUP_MIME_TYPE)
         }.toString()
       } else {
-        buildUploadMetadataJson(fileName = sourceFile.name, parentFolderId = folderId)
+        buildUploadMetadataJson(fileName = targetDbName, parentFolderId = folderId)
       }
 
       val multipartBody = MultipartBody.Builder()
         .setType("multipart/related".toMediaType())
         .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
-        .addPart(sourceFile.asRequestBody(BINARY_MEDIA_TYPE))
+        .addPart(sourceFile.asRequestBody(SQLITE_DB_MEDIA_TYPE))
         .build()
 
       val requestBuilder = Request.Builder()
@@ -323,7 +326,7 @@ object GoogleDriveRestClient {
         DriveOperationResult.Success(
           DriveUploadOutcome(
             fileId = fileId,
-            fileName = obj.optString("name", sourceFile.name),
+            fileName = DatabaseBackupManager.ensureDbFileName(obj.optString("name", targetDbName)),
             folderId = folderId,
             folderName = folderName,
             updatedExisting = existingFileId != null,
@@ -446,7 +449,8 @@ object GoogleDriveRestClient {
 
   internal fun buildUploadMetadataJson(fileName: String, parentFolderId: String): String {
     return JSONObject().apply {
-      put("name", fileName)
+      put("name", DatabaseBackupManager.ensureDbFileName(fileName))
+      put("mimeType", DatabaseBackupManager.BACKUP_MIME_TYPE)
       put("parents", JSONArray().apply { put(parentFolderId) })
     }.toString()
   }
@@ -470,7 +474,7 @@ object GoogleDriveRestClient {
         val id = obj.optString("id")
         val name = obj.optString("name")
         if (id.isBlank() || name.isBlank()) continue
-        if (!name.endsWith(".db", ignoreCase = true) && !name.contains("modawen", ignoreCase = true)) {
+        if (!DatabaseBackupManager.hasDbExtension(name)) {
           continue
         }
         val size = obj.optString("size", "0").toLongOrNull() ?: obj.optLong("size", 0L)

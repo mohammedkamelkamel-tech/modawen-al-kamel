@@ -110,7 +110,7 @@ object BackupExecutionCoordinator {
         val localEntry = DatabaseBackupManager.createLocalBackup(
           context = context,
           database = app.database,
-          prefix = "auto_daily",
+          prefix = "${DatabaseBackupManager.APP_FILE_PREFIX}_AutoDaily",
         )
         val customLocalUri = AutoBackupPreferences.getLocalBackupFolderUri(context)
         if (!customLocalUri.isNullOrBlank()) {
