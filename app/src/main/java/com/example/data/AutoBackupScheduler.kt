@@ -4,8 +4,11 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -15,13 +18,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * منظم الجدولة اليومية للحفظ التلقائي لقاعدة البيانات ومزامنة جوجل درايف
- * باستخدام WorkManager (للعمل المستمر عبر إعادة التشغيل) مع AlarmManager لضبط الموعد اليومي المحدد.
+ * باستخدام WorkManager (مع آلية إعادة المحاولة عند عودة الإنترنت) و AlarmManager.
  */
 object AutoBackupScheduler {
 
   private const val REQUEST_CODE_DAILY_BACKUP = 5023
   const val UNIQUE_DAILY_BACKUP_WORK = "modawen_daily_drive_backup"
   const val UNIQUE_IMMEDIATE_BACKUP_WORK = "modawen_immediate_drive_backup"
+  const val UNIQUE_DRIVE_RETRY_WORK = "modawen_drive_retry_when_connected"
+  const val TAG_DRIVE_RETRY_WORK = "tag_drive_retry_when_connected"
 
   fun scheduleOrCancel(
     context: Context,
@@ -30,6 +35,47 @@ object AutoBackupScheduler {
   ) {
     scheduleWorkManager(context = context, enabled = enabled, timeString = timeString)
     scheduleAlarmManager(context = context, enabled = enabled, timeString = timeString)
+  }
+
+  /**
+   * جدولة إعادة محاولة رفع نسخة جوجل درايف تلقائياً عبر WorkManager
+   * بمجرد توفر اتصال الإنترنت (NetworkType.CONNECTED) مع سياسة تأخير تصاعدي.
+   */
+  fun enqueueDriveRetryWhenConnected(context: Context) {
+    runCatching {
+      val constraints = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+      val retryRequest = OneTimeWorkRequestBuilder<DailyDriveBackupWorker>()
+        .setConstraints(constraints)
+        .setBackoffCriteria(
+          BackoffPolicy.EXPONENTIAL,
+          30,
+          TimeUnit.SECONDS,
+        )
+        .setInputData(
+          workDataOf(
+            DailyDriveBackupWorker.KEY_FORCE_DRIVE_SYNC to true,
+            DailyDriveBackupWorker.KEY_IS_RETRY_UPLOAD to true,
+          )
+        )
+        .addTag(TAG_DRIVE_RETRY_WORK)
+        .build()
+
+      WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+        UNIQUE_DRIVE_RETRY_WORK,
+        ExistingWorkPolicy.REPLACE,
+        retryRequest,
+      )
+    }
+  }
+
+  fun cancelPendingDriveRetry(context: Context) {
+    runCatching {
+      WorkManager.getInstance(context.applicationContext)
+        .cancelUniqueWork(UNIQUE_DRIVE_RETRY_WORK)
+    }
   }
 
   fun triggerImmediateDriveBackupWork(context: Context) {
@@ -44,6 +90,23 @@ object AutoBackupScheduler {
       )
     }
   }
+
+  fun buildDriveRetryWorkRequest() =
+    OneTimeWorkRequestBuilder<DailyDriveBackupWorker>()
+      .setConstraints(
+        Constraints.Builder()
+          .setRequiredNetworkType(NetworkType.CONNECTED)
+          .build()
+      )
+      .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+      .setInputData(
+        workDataOf(
+          DailyDriveBackupWorker.KEY_FORCE_DRIVE_SYNC to true,
+          DailyDriveBackupWorker.KEY_IS_RETRY_UPLOAD to true,
+        )
+      )
+      .addTag(TAG_DRIVE_RETRY_WORK)
+      .build()
 
   private fun scheduleWorkManager(
     context: Context,

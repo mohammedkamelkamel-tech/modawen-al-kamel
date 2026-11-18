@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -102,6 +105,7 @@ fun LocalBackupScreen(
   val context = LocalContext.current
   val backups by viewModel.backupFiles.collectAsStateWithLifecycle()
   val restorePoints by viewModel.restorePoints.collectAsStateWithLifecycle()
+  val backupPrefsState by remember { AutoBackupPreferences.stateFlow(context) }.collectAsStateWithLifecycle()
 
   var showRestorePickerDialog by remember { mutableStateOf(false) }
   var showRestorePointsDialog by remember { mutableStateOf(false) }
@@ -120,6 +124,14 @@ fun LocalBackupScreen(
   ) { uri: Uri? ->
     if (uri != null) {
       viewModel.restoreFromUri(context, uri)
+    }
+  }
+
+  val localFolderPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { treeUri: Uri? ->
+    if (treeUri != null) {
+      viewModel.selectCustomLocalBackupFolder(context, treeUri)
     }
   }
 
@@ -168,6 +180,13 @@ fun LocalBackupScreen(
               Text("حفظ نسخة في مجلد الجهاز (SAF)")
             }
           },
+        )
+
+        // بطاقة تخصيص مسار النسخ الاحتياطي المحلي في ذاكرة الهاتف
+        LocalStoragePathCard(
+          folderLabel = backupPrefsState.localFolderLabel,
+          onSelectFolder = { localFolderPickerLauncher.launch(null) },
+          onClearFolder = { viewModel.clearCustomLocalBackupFolder(context) },
         )
 
         // البطاقة 2: استرجاع قاعدة البيانات
@@ -311,12 +330,13 @@ fun DriveSyncScreen(
 ) {
   val context = LocalContext.current
   val restorePoints by viewModel.restorePoints.collectAsStateWithLifecycle()
+  val backupPrefsState by remember { AutoBackupPreferences.stateFlow(context) }.collectAsStateWithLifecycle()
+  val driveNetworkAlert by viewModel.driveNetworkAlert.collectAsStateWithLifecycle()
 
   var showDriveEmailDialog by remember { mutableStateOf(false) }
   var showTimePickerDialog by remember { mutableStateOf(false) }
   var showRestorePointsDialog by remember { mutableStateOf(false) }
   var pendingRestoreFile by remember { mutableStateOf<BackupFileEntry?>(null) }
-  var linkedFolderLabel by remember { mutableStateOf(AutoBackupPreferences.getLinkedFolderLabel(context)) }
 
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
@@ -338,8 +358,15 @@ fun DriveSyncScreen(
     contract = ActivityResultContracts.OpenDocumentTree(),
   ) { treeUri: Uri? ->
     if (treeUri != null) {
-      AutoBackupPreferences.saveLinkedFolderUri(context, treeUri)
-      linkedFolderLabel = AutoBackupPreferences.getLinkedFolderLabel(context)
+      viewModel.selectDriveSyncFolder(context, treeUri)
+    }
+  }
+
+  val localFolderPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocumentTree(),
+  ) { treeUri: Uri? ->
+    if (treeUri != null) {
+      viewModel.selectCustomLocalBackupFolder(context, treeUri)
     }
   }
 
@@ -353,7 +380,6 @@ fun DriveSyncScreen(
 
   LaunchedEffect(Unit) {
     viewModel.refreshBackupFiles(context)
-    linkedFolderLabel = AutoBackupPreferences.getLinkedFolderLabel(context)
   }
 
   DrawerDestinationScaffold(
@@ -375,6 +401,16 @@ fun DriveSyncScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
+        if (backupPrefsState.isDriveRetryPending || backupPrefsState.lastDriveErrorMessage != null) {
+          DriveOfflineRetryBanner(
+            errorMessage = backupPrefsState.lastDriveErrorMessage
+              ?: AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR,
+            errorTimestamp = backupPrefsState.lastDriveErrorAt,
+            onRetryNow = { viewModel.runBackgroundDriveSyncNow(context) },
+            onDismiss = { AutoBackupPreferences.clearDriveOfflineError(context) },
+          )
+        }
+
         // البريد المتصل بجوجل درايف
         DriveConnectedAccountCard(
           email = settings.driveAccountEmail,
@@ -578,7 +614,8 @@ fun DriveSyncScreen(
                   )
                 }
 
-                if (linkedFolderLabel != null) {
+                val driveFolderLabel = backupPrefsState.driveFolderLabel
+                if (driveFolderLabel != null) {
                   Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -596,16 +633,13 @@ fun DriveSyncScreen(
                         modifier = Modifier.size(18.dp),
                       )
                       Text(
-                        text = "مجلد النسخ المرتبط: $linkedFolderLabel",
+                        text = "مجلد النسخ المرتبط: $driveFolderLabel",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                       )
                     }
                     IconButton(
-                      onClick = {
-                        AutoBackupPreferences.clearLinkedFolderUri(context)
-                        linkedFolderLabel = null
-                      },
+                      onClick = { viewModel.clearDriveSyncFolder(context) },
                       modifier = Modifier.testTag("unlink_drive_folder_button"),
                     ) {
                       Icon(
@@ -753,6 +787,14 @@ fun DriveSyncScreen(
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            HorizontalDivider()
+
+            LocalFolderPickerRow(
+              folderLabel = backupPrefsState.localFolderLabel,
+              onSelectFolder = { localFolderPickerLauncher.launch(null) },
+              onClearFolder = { viewModel.clearCustomLocalBackupFolder(context) },
+            )
           }
         }
 
@@ -831,6 +873,200 @@ fun DriveSyncScreen(
       },
       onDismiss = { pendingRestoreFile = null },
     )
+  }
+
+  driveNetworkAlert?.let { alertMsg ->
+    AlertDialog(
+      onDismissRequest = viewModel::dismissDriveNetworkAlert,
+      icon = {
+        Icon(
+          imageVector = Icons.Default.WifiOff,
+          contentDescription = null,
+          tint = DebitRed,
+        )
+      },
+      title = {
+        Text("تعذر الرفع إلى جوجل درايف", fontWeight = FontWeight.Bold)
+      },
+      text = {
+        Text(
+          text = alertMsg,
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.dismissDriveNetworkAlert()
+            viewModel.runBackgroundDriveSyncNow(context)
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        ) {
+          Text("إعادة المحاولة الآن")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = viewModel::dismissDriveNetworkAlert) {
+          Text("حسناً")
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun DriveOfflineRetryBanner(
+  errorMessage: String,
+  errorTimestamp: Long?,
+  onRetryNow: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  Card(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(containerColor = DebitRed.copy(alpha = 0.1f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("drive_offline_retry_banner"),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Default.Warning,
+          contentDescription = "تنبيه انقطاع الإنترنت",
+          tint = DebitRed,
+        )
+        Text(
+          text = "في انتظار اتصال الإنترنت لإعادة الرفع تلقائياً",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = DebitRed,
+        )
+      }
+      Text(
+        text = errorMessage,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (errorTimestamp != null) {
+        Text(
+          text = "وقت آخر محاولة فاشلة: ${formatBackupDate(errorTimestamp)}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Button(
+          onClick = onRetryNow,
+          colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+          modifier = Modifier
+            .weight(1f)
+            .testTag("retry_drive_sync_now_button"),
+        ) {
+          Icon(imageVector = Icons.Default.Sync, contentDescription = null)
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("إعادة المحاولة الآن")
+        }
+        OutlinedButton(onClick = onDismiss) {
+          Text("إخفاء")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun LocalStoragePathCard(
+  folderLabel: String?,
+  onSelectFolder: () -> Unit,
+  onClearFolder: () -> Unit,
+) {
+  Card(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      LocalFolderPickerRow(
+        folderLabel = folderLabel,
+        onSelectFolder = onSelectFolder,
+        onClearFolder = onClearFolder,
+      )
+    }
+  }
+}
+
+@Composable
+private fun LocalFolderPickerRow(
+  folderLabel: String?,
+  onSelectFolder: () -> Unit,
+  onClearFolder: () -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Default.CreateNewFolder,
+        contentDescription = null,
+        tint = ModawenBlue,
+      )
+      Text(
+        text = "مسار النسخ الاحتياطي في ذاكرة الهاتف",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+      )
+    }
+    Text(
+      text = if (folderLabel != null) {
+        "المجلد المحدد: $folderLabel\n(يتم حفظ النسخ اليدوية والتلقائية اليومية فيه تلقائياً)"
+      } else {
+        "المسار الحالي: المسار الافتراضي للتطبيق — يمكنك تخصيص مجلد محدد على ذاكرة الهاتف لحفظ النسخ التلقائية فيه."
+      },
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      OutlinedButton(
+        onClick = onSelectFolder,
+        modifier = Modifier
+          .weight(1f)
+          .height(46.dp)
+          .testTag("select_local_backup_folder_button"),
+      ) {
+        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(if (folderLabel != null) "تغيير المجلد" else "تحديد مجلد في ذاكرة الهاتف")
+      }
+      if (folderLabel != null) {
+        OutlinedButton(
+          onClick = onClearFolder,
+          modifier = Modifier
+            .height(46.dp)
+            .testTag("reset_local_backup_folder_button"),
+        ) {
+          Icon(imageVector = Icons.Default.LinkOff, contentDescription = "إعادة للمسار الافتراضي", tint = DebitRed)
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("افتراضي", color = DebitRed)
+        }
+      }
+    }
   }
 }
 

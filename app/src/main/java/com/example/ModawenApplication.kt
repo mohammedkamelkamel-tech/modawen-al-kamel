@@ -55,7 +55,9 @@ class ModawenApplication : Application() {
           timeString = settings.autoLocalBackupTime,
         )
         if (enabled && DatabaseBackupManager.shouldRunDailyAutoBackup(settings)) {
-          BackupExecutionCoordinator.executeScheduledBackup(this@ModawenApplication)
+          BackupExecutionCoordinator.executeScheduledBackupWithResult(this@ModawenApplication)
+        } else if (com.example.data.AutoBackupPreferences.getState(this@ModawenApplication).isDriveRetryPending) {
+          AutoBackupScheduler.enqueueDriveRetryWhenConnected(this@ModawenApplication)
         }
       }
     }

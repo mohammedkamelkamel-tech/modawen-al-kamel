@@ -6,7 +6,7 @@ import androidx.work.WorkerParameters
 
 /**
  * عامل الخلفية اليومي باستخدام WorkManager لتنفيذ النسخ الاحتياطي التلقائي
- * ومزامنة قاعدة البيانات على جوجل درايف في الوقت المحدد يومياً حتى بعد إعادة تشغيل الهاتف.
+ * ومزامنة قاعدة البيانات على جوجل درايف، مع دعم إعادة المحاولة تلقائياً فور عودة الإنترنت.
  */
 class DailyDriveBackupWorker(
   appContext: Context,
@@ -15,17 +15,31 @@ class DailyDriveBackupWorker(
 
   override suspend fun doWork(): Result {
     val forceDriveSync = inputData.getBoolean(KEY_FORCE_DRIVE_SYNC, false)
-    val success = runCatching {
-      BackupExecutionCoordinator.executeScheduledBackup(
+    val isRetryUpload = inputData.getBoolean(KEY_IS_RETRY_UPLOAD, false)
+
+    if (isRetryUpload && !NetworkConnectivityHelper.isInternetConnected(applicationContext)) {
+      return Result.retry()
+    }
+
+    val outcome = runCatching {
+      BackupExecutionCoordinator.executeScheduledBackupWithResult(
         context = applicationContext,
         forceDriveSync = forceDriveSync,
+        isRetryUpload = isRetryUpload,
       )
-    }.getOrDefault(false)
+    }.getOrElse {
+      return Result.retry()
+    }
 
-    return if (success) Result.success() else Result.retry()
+    return when {
+      isRetryUpload && outcome.driveOfflineFailed -> Result.retry()
+      outcome.success || outcome.localSaved -> Result.success()
+      else -> Result.retry()
+    }
   }
 
   companion object {
     const val KEY_FORCE_DRIVE_SYNC = "force_drive_sync"
+    const val KEY_IS_RETRY_UPLOAD = "is_retry_upload"
   }
 }

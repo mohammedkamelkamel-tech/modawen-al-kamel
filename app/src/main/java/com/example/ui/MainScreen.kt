@@ -239,74 +239,84 @@ fun MainScreen(
             viewModel = detailsViewModel,
             onBack = viewModel::closeAccountDetails,
           )
+        } else if (data.currentDestination == DrawerDestination.MAIN_DASHBOARD) {
+          AccountsDashboardScaffold(
+            data = data,
+            snackbarHostState = snackbarHostState,
+            onOpenDrawer = { scope.launch { drawerState.open() } },
+            viewModel = viewModel,
+          )
         } else {
-          when (data.currentDestination) {
-            DrawerDestination.MAIN_DASHBOARD -> {
-              AccountsDashboardScaffold(
-                data = data,
-                snackbarHostState = snackbarHostState,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                viewModel = viewModel,
-              )
-            }
-          DrawerDestination.PERSONAL_PROFILE -> {
-            PersonalProfileDestination(
-              settings = data.appSettings,
-              onSave = { transform -> viewModel.updateAppSettings(context, transform) },
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-          DrawerDestination.GENERAL_SETTINGS -> {
-            GeneralSettingsScreen(
-              settings = data.appSettings,
-              currencies = data.currencies,
-              onUpdate = { transform -> viewModel.updateAppSettings(context, transform) },
-              onPerformAnnualClosing = { cutoff -> viewModel.performAnnualClosing(context, cutoff) },
-              onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-          DrawerDestination.AUTO_MESSAGES -> {
-            AutoMessagesScreen(
-              settings = data.appSettings,
-              globalRule = data.globalAutoRule,
-              onSaveSettings = { transform -> viewModel.updateAppSettings(context, transform) },
-              onSaveRule = viewModel::saveGlobalAutoRule,
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-          DrawerDestination.CATEGORIES -> {
-            CategoriesManagementScreen(
-              data = data,
-              onToggleCategory = viewModel::toggleCategoryEnabled,
-              onAddCategory = viewModel::addCategory,
-              onRenameCategory = viewModel::renameCategory,
-              onDeleteCategory = viewModel::deleteCategory,
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-          DrawerDestination.CURRENCIES -> {
-            CurrenciesManagementScreen(
-              data = data,
-              onSetDefault = viewModel::setDefaultCurrency,
-              onAddCurrency = viewModel::addCurrency,
-              onUpdateCurrency = viewModel::updateCurrency,
-              onDeleteCurrency = viewModel::deleteCurrency,
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-          DrawerDestination.LOCAL_BACKUP -> {
-            LocalBackupScreen(
-              viewModel = viewModel,
-              onBack = viewModel::navigateBackToMain,
-            )
-          }
-            DrawerDestination.DRIVE_SYNC -> {
-              DriveSyncScreen(
-                viewModel = viewModel,
-                settings = data.appSettings,
-                onUpdateSettings = { transform -> viewModel.updateAppSettings(context, transform) },
-                onBack = viewModel::navigateBackToMain,
+          Box(modifier = Modifier.fillMaxSize()) {
+            when (data.currentDestination) {
+                DrawerDestination.PERSONAL_PROFILE -> {
+                  PersonalProfileDestination(
+                    settings = data.appSettings,
+                    onSave = { transform -> viewModel.updateAppSettings(context, transform) },
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.GENERAL_SETTINGS -> {
+                  GeneralSettingsScreen(
+                    settings = data.appSettings,
+                    currencies = data.currencies,
+                    onUpdate = { transform -> viewModel.updateAppSettings(context, transform) },
+                    onPerformAnnualClosing = { cutoff -> viewModel.performAnnualClosing(context, cutoff) },
+                    onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.AUTO_MESSAGES -> {
+                  AutoMessagesScreen(
+                    settings = data.appSettings,
+                    globalRule = data.globalAutoRule,
+                    onSaveSettings = { transform -> viewModel.updateAppSettings(context, transform) },
+                    onSaveRule = viewModel::saveGlobalAutoRule,
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.CATEGORIES -> {
+                  CategoriesManagementScreen(
+                    data = data,
+                    onToggleCategory = viewModel::toggleCategoryEnabled,
+                    onAddCategory = viewModel::addCategory,
+                    onRenameCategory = viewModel::renameCategory,
+                    onDeleteCategory = viewModel::deleteCategory,
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.CURRENCIES -> {
+                  CurrenciesManagementScreen(
+                    data = data,
+                    onSetDefault = viewModel::setDefaultCurrency,
+                    onAddCurrency = viewModel::addCurrency,
+                    onUpdateCurrency = viewModel::updateCurrency,
+                    onDeleteCurrency = viewModel::deleteCurrency,
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.LOCAL_BACKUP -> {
+                  LocalBackupScreen(
+                    viewModel = viewModel,
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.DRIVE_SYNC -> {
+                  DriveSyncScreen(
+                    viewModel = viewModel,
+                    settings = data.appSettings,
+                    onUpdateSettings = { transform -> viewModel.updateAppSettings(context, transform) },
+                    onBack = viewModel::navigateBackToMain,
+                  )
+                }
+                DrawerDestination.MAIN_DASHBOARD -> Unit
+              }
+              androidx.compose.material3.SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                  .align(Alignment.BottomCenter)
+                  .navigationBarsPadding()
+                  .padding(horizontal = 16.dp, vertical = 12.dp),
               )
             }
           }
@@ -314,7 +324,6 @@ fun MainScreen(
       }
     }
   }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

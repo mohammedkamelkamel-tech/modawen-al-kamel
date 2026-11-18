@@ -14,6 +14,7 @@ import com.example.data.BackupFileEntry
 import com.example.data.DatabaseBackupManager
 import com.example.data.MessageDispatcher
 import com.example.data.ModawenDatabase
+import com.example.data.NetworkConnectivityHelper
 import com.example.data.PdfReportSection
 import com.example.data.ReportExportFormat
 import com.example.data.ReportExporter
@@ -186,6 +187,9 @@ class MainViewModel(
   private val _batchNotificationQueue = MutableStateFlow<BatchNotificationQueueState?>(null)
   val batchNotificationQueue: StateFlow<BatchNotificationQueueState?> =
     _batchNotificationQueue.asStateFlow()
+
+  private val _driveNetworkAlert = MutableStateFlow<String?>(null)
+  val driveNetworkAlert: StateFlow<String?> = _driveNetworkAlert.asStateFlow()
 
   private data class FilterParams(
     val categoryId: Long?,
@@ -673,8 +677,35 @@ class MainViewModel(
     }
   }
 
+  fun dismissDriveNetworkAlert() {
+    _driveNetworkAlert.value = null
+  }
+
+  fun selectCustomLocalBackupFolder(context: Context, treeUri: Uri) {
+    AutoBackupPreferences.saveLocalBackupFolderUri(context, treeUri)
+    val label = AutoBackupPreferences.getLocalBackupFolderLabel(context)
+    _statusMessage.value = "تم تعيين مجلد النسخ الاحتياطي المحلي: ${label ?: "مجلد مخصص"}"
+  }
+
+  fun clearCustomLocalBackupFolder(context: Context) {
+    AutoBackupPreferences.clearLocalBackupFolderUri(context)
+    _statusMessage.value = "تمت استعادة مسار النسخ الاحتياطي المحلي الافتراضي"
+  }
+
+  fun selectDriveSyncFolder(context: Context, treeUri: Uri) {
+    AutoBackupPreferences.saveLinkedFolderUri(context, treeUri)
+    val label = AutoBackupPreferences.getLinkedFolderLabel(context)
+    _statusMessage.value = "تم ربط مجلد مزامنة جوجل درايف: ${label ?: "مجلد المزامنة"}"
+  }
+
+  fun clearDriveSyncFolder(context: Context) {
+    AutoBackupPreferences.clearLinkedFolderUri(context)
+    _statusMessage.value = "تم إلغاء ربط مجلد المزامنة السحابية"
+  }
+
   fun refreshBackupFiles(context: Context) {
     viewModelScope.launch(Dispatchers.IO) {
+      AutoBackupPreferences.refreshState(context)
       _backupFiles.value = DatabaseBackupManager.listLocalBackups(context)
       _restorePoints.value = DatabaseBackupManager.listRestorePoints(context)
     }
@@ -686,17 +717,27 @@ class MainViewModel(
         withContext(Dispatchers.IO) {
           val app = context.applicationContext as ModawenApplication
           val entry = DatabaseBackupManager.createLocalBackup(context, app.database)
+          val customLocalUri = AutoBackupPreferences.getLocalBackupFolderUri(context)
+          val mirrored = if (!customLocalUri.isNullOrBlank()) {
+            DatabaseBackupManager.mirrorBackupToSafTree(context, entry.file, customLocalUri)
+          } else {
+            false
+          }
           val current = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
           settingsRepository.saveAppSettings(
             current.copy(lastAutoLocalBackupAt = entry.modifiedAt)
           )
-          entry
+          entry to mirrored
         }
-      }.onSuccess { entry ->
+      }.onSuccess { (entry, mirrored) ->
         refreshBackupFiles(context)
         val soundOn = (uiState.value as? UiState.Success)?.data?.appSettings?.enableNotificationSound == true
         AppSecurityManager.playNotificationSoundIfEnabled(context, soundOn)
-        _statusMessage.value = "تم حفظ النسخة الاحتياطية: ${entry.name}"
+        _statusMessage.value = if (mirrored) {
+          "تم حفظ النسخة الاحتياطية في الذاكرة المحلية والمجلد المخصص (${entry.name})"
+        } else {
+          "تم حفظ النسخة الاحتياطية: ${entry.name}"
+        }
       }.onFailure { err ->
         _statusMessage.value = "تعذر إنشاء النسخة الاحتياطية: ${err.localizedMessage ?: "خطأ"}"
       }
@@ -773,18 +814,38 @@ class MainViewModel(
             database = app.database,
             frequency = current.driveSyncFrequency,
           )
+          if (!NetworkConnectivityHelper.isInternetConnected(context)) {
+            val offlineMsg = AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
+            AutoBackupPreferences.markDriveOfflineRetryPending(
+              context = context,
+              errorMessage = offlineMsg,
+              timestamp = System.currentTimeMillis(),
+            )
+            AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
+            BackupExecutionCoordinator.postDriveOfflineErrorNotification(context, snapshot.name)
+            return@withContext Triple(snapshot, false, true)
+          }
+
           val linkedFolder = AutoBackupPreferences.getLinkedFolderUri(context)
           val mirrored = if (!linkedFolder.isNullOrBlank()) {
             DatabaseBackupManager.mirrorBackupToSafTree(context, snapshot.file, linkedFolder)
           } else {
             false
           }
+          AutoBackupPreferences.clearDriveOfflineError(context)
+          AutoBackupScheduler.cancelPendingDriveRetry(context)
           settingsRepository.saveAppSettings(
             current.copy(lastDriveSyncAt = snapshot.modifiedAt)
           )
-          snapshot to mirrored
+          Triple(snapshot, mirrored, false)
         }
-      }.onSuccess { (snapshot, mirrored) ->
+      }.onSuccess { (snapshot, mirrored, isOffline) ->
+        if (isOffline) {
+          val msg = AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
+          _driveNetworkAlert.value = msg
+          _statusMessage.value = msg
+          return@onSuccess
+        }
         if (shareWithDriveApp) {
           DatabaseBackupManager.shareBackupFile(
             context = context,
@@ -808,17 +869,21 @@ class MainViewModel(
     viewModelScope.launch {
       runCatching {
         withContext(Dispatchers.IO) {
-          BackupExecutionCoordinator.executeScheduledBackup(
+          BackupExecutionCoordinator.executeScheduledBackupWithResult(
             context = context.applicationContext,
             forceDriveSync = true,
           )
         }
-      }.onSuccess { ok ->
-        if (ok) {
-          refreshBackupFiles(context)
-          _statusMessage.value = "تم تنفيذ النسخ الاحتياطي التلقائي والمزامنة بنجاح"
+      }.onSuccess { result ->
+        refreshBackupFiles(context)
+        if (result.driveOfflineFailed) {
+          _driveNetworkAlert.value = result.message
+          _statusMessage.value = result.message
+        } else if (result.success) {
+          _driveNetworkAlert.value = null
+          _statusMessage.value = result.message
         } else {
-          _statusMessage.value = "تعذر تشغيل النسخ الاحتياطي التلقائي"
+          _statusMessage.value = result.message.ifBlank { "تعذر تشغيل النسخ الاحتياطي التلقائي" }
         }
       }.onFailure { err ->
         _statusMessage.value = "تعذر تنفيذ المزامنة: ${err.localizedMessage ?: "خطأ"}"

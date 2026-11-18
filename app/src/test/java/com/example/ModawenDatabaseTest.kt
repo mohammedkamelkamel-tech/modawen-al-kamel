@@ -605,4 +605,69 @@ class ModawenDatabaseTest {
     )
     assertEquals(22 * 3_600_000L, nextDayDelay)
   }
+
+  @Test
+  fun testOfflineDriveRetryStateCustomLocalFolderAndWorkConstraints() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.AutoBackupPreferences.clearLocalBackupFolderUri(context)
+    com.example.data.AutoBackupPreferences.clearDriveOfflineError(context)
+
+    // 1. تنسيق مسارات ذاكرة الهاتف من SAF DocumentTree
+    assertEquals(
+      "ذاكرة الهاتف / Documents/ModawenBackups",
+      com.example.data.AutoBackupPreferences.formatTreeFolderLabel(
+        "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FModawenBackups"
+      ),
+    )
+
+    val customTreeUri = android.net.Uri.parse(
+      "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FAlKamelBackups"
+    )
+    com.example.data.AutoBackupPreferences.saveLocalBackupFolderUri(context, customTreeUri)
+    val prefsWithLocal = com.example.data.AutoBackupPreferences.getState(context)
+    assertEquals("ذاكرة الهاتف / Download/AlKamelBackups", prefsWithLocal.localFolderLabel)
+    assertNotNull(prefsWithLocal.localFolderUri)
+
+    com.example.data.AutoBackupPreferences.clearLocalBackupFolderUri(context)
+    assertEquals(null, com.example.data.AutoBackupPreferences.getLocalBackupFolderUri(context))
+
+    // 2. حالة الخطأ وإعادة المحاولة التلقائية عند انقطاع الإنترنت
+    com.example.data.AutoBackupPreferences.markDriveOfflineRetryPending(
+      context = context,
+      errorMessage = "فشل الرفع لعدم توفر الإنترنت",
+      timestamp = 123_456_789L,
+    )
+    val offlineState = com.example.data.AutoBackupPreferences.getState(context)
+    assertTrue(offlineState.isDriveRetryPending)
+    assertEquals("فشل الرفع لعدم توفر الإنترنت", offlineState.lastDriveErrorMessage)
+    assertEquals(123_456_789L, offlineState.lastDriveErrorAt)
+
+    com.example.data.AutoBackupPreferences.clearDriveOfflineError(context)
+    val clearedState = com.example.data.AutoBackupPreferences.getState(context)
+    assertEquals(false, clearedState.isDriveRetryPending)
+    assertEquals(null, clearedState.lastDriveErrorMessage)
+
+    // 3. التحقق من قيود WorkManager (اتصال الإنترنت إلزامي + بيانات إعادة المحاولة)
+    val retryRequest = com.example.data.AutoBackupScheduler.buildDriveRetryWorkRequest()
+    assertEquals(
+      androidx.work.NetworkType.CONNECTED,
+      retryRequest.workSpec.constraints.requiredNetworkType,
+    )
+    assertEquals(
+      androidx.work.BackoffPolicy.EXPONENTIAL,
+      retryRequest.workSpec.backoffPolicy,
+    )
+    assertTrue(
+      retryRequest.workSpec.input.getBoolean(
+        com.example.data.DailyDriveBackupWorker.KEY_IS_RETRY_UPLOAD,
+        false,
+      )
+    )
+    assertTrue(
+      retryRequest.workSpec.input.getBoolean(
+        com.example.data.DailyDriveBackupWorker.KEY_FORCE_DRIVE_SYNC,
+        false,
+      )
+    )
+  }
 }
