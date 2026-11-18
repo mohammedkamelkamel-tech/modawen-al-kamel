@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -61,6 +63,7 @@ import com.example.data.ReportType
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
+import com.example.ui.theme.modawenColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -119,11 +122,14 @@ fun ReportsDialog(
     )
   }
 
+  val colors = MaterialTheme.modawenColors
+
   Dialog(onDismissRequest = onDismiss) {
     Surface(
       shape = RoundedCornerShape(20.dp),
       color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 6.dp,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      tonalElevation = if (colors.isDark) 0.dp else 6.dp,
       modifier = Modifier
         .fillMaxWidth()
         .testTag("reports_dialog"),
@@ -154,7 +160,7 @@ fun ReportsDialog(
           Icon(
             imageVector = Icons.Default.Share,
             contentDescription = null,
-            tint = ModawenBlue,
+            tint = colors.accentBlue,
             modifier = Modifier.size(26.dp),
           )
         }
@@ -174,7 +180,7 @@ fun ReportsDialog(
             RadioButton(
               selected = selectedReport == reportType,
               onClick = { selectedReport = reportType },
-              colors = RadioButtonDefaults.colors(selectedColor = ModawenBlue),
+              colors = RadioButtonDefaults.colors(selectedColor = colors.accentBlue),
             )
             Text(
               text = reportType.titleAr,
@@ -196,7 +202,7 @@ fun ReportsDialog(
           Checkbox(
             checked = showSortOptions,
             onCheckedChange = { showSortOptions = it },
-            colors = CheckboxDefaults.colors(checkedColor = ModawenBlue),
+            colors = CheckboxDefaults.colors(checkedColor = colors.accentBlue),
           )
           Text(
             text = stringResource(R.string.report_show_sort_options),
@@ -217,6 +223,18 @@ fun ReportsDialog(
                 selected = selectedSort == option,
                 onClick = { selectedSort = option },
                 label = { Text(option.labelAr, style = MaterialTheme.typography.labelMedium) },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = ModawenBlue,
+                  selectedLabelColor = Color.White,
+                  containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                  labelColor = MaterialTheme.colorScheme.onSurface,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = selectedSort == option,
+                  borderColor = colors.cardBorder,
+                  selectedBorderColor = ModawenBlue,
+                ),
               )
             }
           }
@@ -233,7 +251,7 @@ fun ReportsDialog(
           Checkbox(
             checked = filterByDateRange,
             onCheckedChange = { filterByDateRange = it },
-            colors = CheckboxDefaults.colors(checkedColor = ModawenBlue),
+            colors = CheckboxDefaults.colors(checkedColor = colors.accentBlue),
           )
           Text(
             text = stringResource(R.string.report_select_date_range),
@@ -252,7 +270,8 @@ fun ReportsDialog(
             Surface(
               onClick = { pickingStartDate = true },
               shape = RoundedCornerShape(10.dp),
-              color = MaterialTheme.colorScheme.background,
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              border = BorderStroke(1.dp, colors.cardBorder),
               modifier = Modifier
                 .weight(1f)
                 .testTag("report_start_date_button"),
@@ -265,13 +284,14 @@ fun ReportsDialog(
                 Icon(
                   imageVector = Icons.Default.CalendarMonth,
                   contentDescription = null,
-                  tint = ModawenBlue,
+                  tint = colors.accentBlue,
                   modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                   text = "من: ${dateFmt.format(Date(startDateMillis))}",
                   style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
                 )
               }
             }
@@ -279,7 +299,8 @@ fun ReportsDialog(
             Surface(
               onClick = { pickingEndDate = true },
               shape = RoundedCornerShape(10.dp),
-              color = MaterialTheme.colorScheme.background,
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              border = BorderStroke(1.dp, colors.cardBorder),
               modifier = Modifier
                 .weight(1f)
                 .testTag("report_end_date_button"),
@@ -292,13 +313,14 @@ fun ReportsDialog(
                 Icon(
                   imageVector = Icons.Default.CalendarMonth,
                   contentDescription = null,
-                  tint = ModawenBlue,
+                  tint = colors.accentBlue,
                   modifier = Modifier.size(16.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                   text = "إلى: ${dateFmt.format(Date(endDateMillis))}",
                   style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
                 )
               }
             }
@@ -317,7 +339,10 @@ fun ReportsDialog(
               onExport(ReportExportFormat.PDF, buildRequest())
               onDismiss()
             },
-            colors = ButtonDefaults.buttonColors(containerColor = DebitRed),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = DebitRed,
+              contentColor = Color.White,
+            ),
             modifier = Modifier
               .weight(1f)
               .testTag("export_pdf_button"),
@@ -336,7 +361,10 @@ fun ReportsDialog(
               onExport(ReportExportFormat.EXCEL_CSV, buildRequest())
               onDismiss()
             },
-            colors = ButtonDefaults.buttonColors(containerColor = CreditGreen),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = CreditGreen,
+              contentColor = Color.White,
+            ),
             modifier = Modifier
               .weight(1f)
               .testTag("export_excel_button"),
@@ -355,7 +383,10 @@ fun ReportsDialog(
               onExport(ReportExportFormat.WHATSAPP, buildRequest())
               onDismiss()
             },
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = Color(0xFF25D366),
+              contentColor = Color.White,
+            ),
             modifier = Modifier
               .weight(1f)
               .testTag("export_whatsapp_button"),

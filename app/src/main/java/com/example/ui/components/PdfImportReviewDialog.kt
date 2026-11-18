@@ -67,12 +67,8 @@ import com.example.data.PdfReportSection
 import com.example.model.AccountSummary
 import com.example.model.AutoMessageChannel
 import com.example.model.TransactionType
-import com.example.ui.theme.CreditContainer
-import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.DebitContainer
-import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.PdfImportReviewItem
 import com.example.viewmodel.PdfImportSession
 import java.text.NumberFormat
@@ -196,28 +192,47 @@ fun PdfImportReviewDialog(
             .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          val colors = MaterialTheme.modawenColors
           // شريط الفلترة حسب قسم التقرير
           if (availableSections.size > 1) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               items(availableSections) { sec ->
+                val isSelected = selectedSection == sec
                 FilterChip(
-                  selected = selectedSection == sec,
+                  selected = isSelected,
                   onClick = { selectedSection = sec },
                   label = { Text(sec.labelAr) },
                   colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
                     selectedContainerColor = ModawenBlue,
                     selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = colors.cardBorder,
+                    selectedBorderColor = ModawenBlue,
                   ),
                 )
               }
               item {
+                val isAllSelected = selectedSection == null
                 FilterChip(
-                  selected = selectedSection == null,
+                  selected = isAllSelected,
                   onClick = { selectedSection = null },
                   label = { Text("الكل (${session.items.size})") },
                   colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
                     selectedContainerColor = ModawenBlue,
                     selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isAllSelected,
+                    borderColor = colors.cardBorder,
+                    selectedBorderColor = ModawenBlue,
                   ),
                 )
               }
@@ -250,7 +265,7 @@ fun PdfImportReviewDialog(
               text = "المطابقة: $matchedCount / ${visibleItems.size}",
               style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.Bold,
-              color = if (matchedCount > 0) CreditGreen else DebitRed,
+              color = if (matchedCount > 0) colors.creditText else colors.debitText,
             )
           }
 
@@ -288,12 +303,13 @@ fun PdfImportReviewDialog(
             .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          val footerColors = MaterialTheme.modawenColors
           Surface(
             shape = RoundedCornerShape(10.dp),
             color = if (autoNotifyChannel != null && sendAutoNotifications) {
-              CreditContainer.copy(alpha = 0.7f)
+              footerColors.creditContainer
             } else {
-              ModawenBlueContainer.copy(alpha = 0.45f)
+              footerColors.blueContainer
             },
             modifier = Modifier
               .fillMaxWidth()
@@ -314,9 +330,9 @@ fun PdfImportReviewDialog(
                   imageVector = Icons.Default.NotificationsActive,
                   contentDescription = null,
                   tint = if (autoNotifyChannel != null && sendAutoNotifications) {
-                    CreditGreen
+                    footerColors.creditText
                   } else {
-                    ModawenBlue
+                    footerColors.accentBlue
                   },
                   modifier = Modifier.size(18.dp),
                 )
@@ -332,6 +348,7 @@ fun PdfImportReviewDialog(
                   },
                   style = MaterialTheme.typography.labelMedium,
                   fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
                 )
               }
               if (autoNotifyChannel != null) {
@@ -359,7 +376,7 @@ fun PdfImportReviewDialog(
               text = "${formatMoney(readyTotal)} $currencyName",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
-              color = DebitRed,
+              color = footerColors.debitText,
             )
           }
 
@@ -418,14 +435,15 @@ private fun PdfImportItemCard(
   var isEditingDetails by remember { mutableStateOf(false) }
   val isMatched = item.matchedAccountId != null
   val canSelect = isMatched || item.createNewAccountIfMissing
+  val colors = MaterialTheme.modawenColors
 
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = if (item.isSelected) {
-        ModawenBlueContainer.copy(alpha = 0.25f)
+        colors.blueContainer
       } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        MaterialTheme.colorScheme.surfaceContainerHigh
       }
     ),
     modifier = Modifier
@@ -433,9 +451,9 @@ private fun PdfImportItemCard(
       .border(
         width = 1.dp,
         color = when {
-          item.isSelected -> ModawenBlue.copy(alpha = 0.6f)
-          !canSelect -> DebitRed.copy(alpha = 0.35f)
-          else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+          item.isSelected -> colors.accentBlue.copy(alpha = 0.7f)
+          !canSelect -> colors.debitText.copy(alpha = 0.45f)
+          else -> colors.cardBorder
         },
         shape = RoundedCornerShape(12.dp),
       )
@@ -464,6 +482,7 @@ private fun PdfImportItemCard(
             text = item.shopName,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text = item.section.labelAr,
@@ -479,7 +498,7 @@ private fun PdfImportItemCard(
             text = "${formatMoney(item.amount)} $currencyName",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = if (isDebit) DebitRed else CreditGreen,
+            color = if (isDebit) colors.debitText else colors.creditText,
           )
           Surface(
             onClick = {
@@ -487,13 +506,13 @@ private fun PdfImportItemCard(
               onToggleType(nextType)
             },
             shape = RoundedCornerShape(8.dp),
-            color = if (isDebit) DebitContainer else CreditContainer,
+            color = if (isDebit) colors.debitContainer else colors.creditContainer,
           ) {
             Text(
               text = if (isDebit) debitLabel else creditLabel,
               style = MaterialTheme.typography.labelMedium,
               fontWeight = FontWeight.Bold,
-              color = if (isDebit) DebitRed else CreditGreen,
+              color = if (isDebit) colors.debitText else colors.creditText,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
             )
           }
@@ -513,9 +532,9 @@ private fun PdfImportItemCard(
               .clip(RoundedCornerShape(8.dp))
               .background(
                 when {
-                  isMatched -> CreditContainer
-                  item.createNewAccountIfMissing -> ModawenBlueContainer
-                  else -> DebitContainer
+                  isMatched -> colors.creditContainer
+                  item.createNewAccountIfMissing -> colors.blueContainer
+                  else -> colors.debitContainer
                 }
               )
               .clickable { showAccountPicker = true }
@@ -529,9 +548,9 @@ private fun PdfImportItemCard(
               },
               contentDescription = null,
               tint = when {
-                isMatched -> CreditGreen
-                item.createNewAccountIfMissing -> ModawenBlue
-                else -> DebitRed
+                isMatched -> colors.creditText
+                item.createNewAccountIfMissing -> colors.accentBlue
+                else -> colors.debitText
               },
               modifier = Modifier.size(16.dp),
             )
@@ -545,9 +564,9 @@ private fun PdfImportItemCard(
               style = MaterialTheme.typography.labelMedium,
               fontWeight = FontWeight.SemiBold,
               color = when {
-                isMatched -> CreditGreen
-                item.createNewAccountIfMissing -> ModawenBlue
-                else -> DebitRed
+                isMatched -> colors.creditText
+                item.createNewAccountIfMissing -> colors.accentBlue
+                else -> colors.debitText
               },
             )
             Icon(
@@ -597,7 +616,7 @@ private fun PdfImportItemCard(
         Text(
           text = "تنبيه: توجد عملية مطابقة مسجلة مسبقاً في نفس اليوم لهذا الحساب",
           style = MaterialTheme.typography.labelSmall,
-          color = DebitRed,
+          color = colors.debitText,
           fontWeight = FontWeight.SemiBold,
         )
       }
@@ -634,12 +653,13 @@ private fun PdfImportItemCard(
               text = "التفاصيل: ${item.formattedDetails}",
               style = MaterialTheme.typography.bodyMedium,
               fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSurface,
               modifier = Modifier.weight(1f),
             )
             Text(
               text = "تعديل",
               style = MaterialTheme.typography.labelSmall,
-              color = ModawenBlue,
+              color = colors.accentBlue,
               fontWeight = FontWeight.Bold,
             )
           }

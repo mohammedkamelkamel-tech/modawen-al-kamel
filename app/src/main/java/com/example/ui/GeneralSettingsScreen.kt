@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,9 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,12 +75,10 @@ import com.example.model.TransactionType
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private val DriveBannerGreen = Color(0xFFD2F8CE)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,6 +86,7 @@ fun GeneralSettingsScreen(
   settings: AppSettingsEntity,
   currencies: List<CurrencyWithCount>,
   onUpdate: ((AppSettingsEntity) -> AppSettingsEntity) -> Unit,
+  onConnectDriveEmail: (String) -> Unit = {},
   onPerformAnnualClosing: (Long) -> Unit,
   onShowMessage: (String) -> Unit,
   onBack: () -> Unit,
@@ -152,7 +150,7 @@ fun GeneralSettingsScreen(
                 Icon(
                   imageVector = Icons.Default.Lock,
                   contentDescription = "تغيير كلمة المرور",
-                  tint = ModawenBlue,
+                  tint = MaterialTheme.modawenColors.accentBlue,
                 )
               }
             }
@@ -212,6 +210,7 @@ fun GeneralSettingsScreen(
         Card(
           shape = RoundedCornerShape(12.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
           modifier = Modifier
             .fillMaxWidth()
             .clickable { showAnnualClosingDialog = true }
@@ -242,14 +241,14 @@ fun GeneralSettingsScreen(
             }
             Surface(
               shape = RoundedCornerShape(8.dp),
-              color = ModawenBlueContainer,
+              color = MaterialTheme.modawenColors.blueContainer,
               modifier = Modifier.size(44.dp),
             ) {
               IconButton(onClick = { showAnnualClosingDialog = true }) {
                 Icon(
                   imageVector = Icons.Default.Edit,
                   contentDescription = "تنفيذ الإغلاق السنوي",
-                  tint = ModawenBlue,
+                  tint = MaterialTheme.modawenColors.accentBlue,
                 )
               }
             }
@@ -259,7 +258,8 @@ fun GeneralSettingsScreen(
         // تغيير عبارات (مدين / دائن)
         Surface(
           shape = RoundedCornerShape(14.dp),
-          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -269,14 +269,14 @@ fun GeneralSettingsScreen(
             PhraseEditRow(
               title = "تغيير عبارة (مدين)",
               currentValue = settings.debitLabel,
-              accentColor = DebitRed,
+              accentColor = MaterialTheme.modawenColors.debitText,
               tag = "edit_debit_label_row",
               onClick = { editingPhraseType = TransactionType.DEBIT },
             )
             PhraseEditRow(
               title = "تغيير عبارة (دائن)",
               currentValue = settings.creditLabel,
-              accentColor = CreditGreen,
+              accentColor = MaterialTheme.modawenColors.creditText,
               tag = "edit_credit_label_row",
               onClick = { editingPhraseType = TransactionType.CREDIT },
             )
@@ -287,7 +287,8 @@ fun GeneralSettingsScreen(
         Surface(
           shape = RoundedCornerShape(14.dp),
           color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 1.dp,
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+          tonalElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp,
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -317,11 +318,11 @@ fun GeneralSettingsScreen(
                   onClick = {
                     onUpdate { it.copy(defaultTransactionType = TransactionType.DEBIT) }
                   },
-                  colors = RadioButtonDefaults.colors(selectedColor = DebitRed),
+                  colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.modawenColors.debitText),
                 )
                 Text(
                   text = settings.debitLabel,
-                  color = DebitRed,
+                  color = MaterialTheme.modawenColors.debitText,
                   fontWeight = FontWeight.Bold,
                 )
               }
@@ -337,11 +338,11 @@ fun GeneralSettingsScreen(
                   onClick = {
                     onUpdate { it.copy(defaultTransactionType = TransactionType.CREDIT) }
                   },
-                  colors = RadioButtonDefaults.colors(selectedColor = CreditGreen),
+                  colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.modawenColors.creditText),
                 )
                 Text(
                   text = settings.creditLabel,
-                  color = CreditGreen,
+                  color = MaterialTheme.modawenColors.creditText,
                   fontWeight = FontWeight.Bold,
                 )
               }
@@ -397,7 +398,7 @@ fun GeneralSettingsScreen(
       currentEmail = settings.driveAccountEmail,
       onDismiss = { showDriveEmailDialog = false },
       onSave = { newEmail ->
-        onUpdate { it.copy(driveAccountEmail = newEmail.trim()) }
+        onConnectDriveEmail(newEmail)
         showDriveEmailDialog = false
       },
     )
@@ -459,10 +460,15 @@ fun DriveConnectedAccountCard(
   email: String,
   onEditClick: () -> Unit,
   modifier: Modifier = Modifier,
+  folderReady: Boolean = false,
+  folderName: String = "Modawen Al-Kamel",
+  onAuthorizeClick: (() -> Unit)? = null,
 ) {
+  val colors = MaterialTheme.modawenColors
   Card(
     shape = RoundedCornerShape(14.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    border = BorderStroke(1.dp, colors.cardBorder),
     modifier = modifier.fillMaxWidth(),
   ) {
     Column(
@@ -475,12 +481,13 @@ fun DriveConnectedAccountCard(
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.SemiBold,
         textDecoration = TextDecoration.Underline,
+        color = MaterialTheme.colorScheme.onSurface,
       )
       Row(
         modifier = Modifier
           .fillMaxWidth()
           .clip(RoundedCornerShape(12.dp))
-          .background(DriveBannerGreen)
+          .background(colors.driveBannerBg)
           .clickable(onClick = onEditClick)
           .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -488,7 +495,7 @@ fun DriveConnectedAccountCard(
         Icon(
           imageVector = Icons.Default.AddToDrive,
           contentDescription = null,
-          tint = Color(0xFF1B5E20),
+          tint = colors.driveBannerTitle,
           modifier = Modifier.size(30.dp),
         )
         Spacer(modifier = Modifier.width(10.dp))
@@ -497,12 +504,22 @@ fun DriveConnectedAccountCard(
             text = "الحساب المتصل بجوجل درايف",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF102A12),
+            color = colors.driveBannerTitle,
           )
           Text(
             text = email.ifBlank { "اضغط زر القلم لتحديد البريد الإلكتروني" },
             style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF1B4D1E),
+            color = colors.driveBannerSubtitle,
+          )
+          Text(
+            text = if (folderReady) {
+              "مجلد السحابة: $folderName (جاهز ومفعّل)"
+            } else {
+              "مجلد السحابة التلقائي: $folderName"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.driveBannerSubtitle,
           )
         }
         IconButton(
@@ -512,7 +529,29 @@ fun DriveConnectedAccountCard(
           Icon(
             imageVector = Icons.Default.Edit,
             contentDescription = "تعديل البريد الإلكتروني",
-            tint = ModawenBlue,
+            tint = colors.accentBlue,
+          )
+        }
+      }
+      if (onAuthorizeClick != null) {
+        Button(
+          onClick = onAuthorizeClick,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (folderReady) CreditGreen else ModawenBlue,
+            contentColor = Color.White,
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .testTag("authorize_drive_folder_button"),
+        ) {
+          Text(
+            text = if (folderReady) {
+              "تم التفويض • التحقق من مجلد «$folderName»"
+            } else {
+              "ربط وتفويض Google Drive وإنشاء مجلد التطبيق"
+            },
+            fontWeight = FontWeight.Bold,
           )
         }
       }
@@ -531,6 +570,7 @@ private fun SettingsToggleCard(
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
@@ -600,7 +640,7 @@ private fun PhraseEditRow(
         Icon(
           imageVector = Icons.Default.Edit,
           contentDescription = title,
-          tint = ModawenBlue,
+          tint = MaterialTheme.modawenColors.accentBlue,
           modifier = Modifier.size(18.dp),
         )
       }
@@ -685,7 +725,7 @@ private fun SetPasswordDialog(
         if (confirm.isNotEmpty() && pass != confirm) {
           Text(
             text = "كلمتا المرور غير متطابقتين",
-            color = DebitRed,
+            color = MaterialTheme.modawenColors.debitText,
             style = MaterialTheme.typography.bodySmall,
           )
         }
@@ -735,7 +775,7 @@ private fun VerifyDisablePasswordDialog(
         if (mismatch) {
           Text(
             text = "كلمة المرور غير صحيحة",
-            color = DebitRed,
+            color = MaterialTheme.modawenColors.debitText,
             style = MaterialTheme.typography.bodySmall,
           )
         }
@@ -786,7 +826,7 @@ private fun AnnualClosingDialog(
         Surface(
           onClick = { showDatePicker = true },
           shape = RoundedCornerShape(10.dp),
-          color = ModawenBlueContainer,
+          color = MaterialTheme.modawenColors.blueContainer,
           modifier = Modifier.fillMaxWidth(),
         ) {
           Row(
@@ -797,11 +837,19 @@ private fun AnnualClosingDialog(
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(imageVector = Icons.Default.CalendarMonth, contentDescription = null, tint = ModawenBlue)
+              Icon(
+                imageVector = Icons.Default.CalendarMonth,
+                contentDescription = null,
+                tint = MaterialTheme.modawenColors.accentBlue,
+              )
               Spacer(modifier = Modifier.width(8.dp))
               Text("الإغلاق حتى تاريخ:", fontWeight = FontWeight.SemiBold)
             }
-            Text(formattedDate, fontWeight = FontWeight.Bold, color = ModawenBlue)
+            Text(
+              formattedDate,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.modawenColors.accentBlue,
+            )
           }
         }
       }

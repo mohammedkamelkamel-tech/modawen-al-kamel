@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.ModawenBlue
 import com.example.ui.theme.ModawenBlueDark
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.DrawerDestination
 
 private data class DrawerMenuEntry(
@@ -64,61 +65,62 @@ fun ModawenDrawerSheet(
   onDestinationSelected: (DrawerDestination) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val colors = MaterialTheme.modawenColors
   val entries = listOf(
     DrawerMenuEntry(
       destination = DrawerDestination.MAIN_DASHBOARD,
       labelRes = R.string.nav_home,
       icon = Icons.Default.AccountBalanceWallet,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_home",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.PERSONAL_PROFILE,
       labelRes = R.string.nav_personal_profile,
       icon = Icons.Default.Person,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_profile",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.GENERAL_SETTINGS,
       labelRes = R.string.nav_general_settings,
       icon = Icons.Default.Settings,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_settings",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.AUTO_MESSAGES,
       labelRes = R.string.nav_auto_messages,
       icon = Icons.AutoMirrored.Filled.Chat,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_auto_messages",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.CATEGORIES,
       labelRes = R.string.nav_categories,
       icon = Icons.Default.Category,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_categories",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.CURRENCIES,
       labelRes = R.string.nav_currencies,
       icon = Icons.Default.AttachMoney,
-      iconTint = ModawenBlue,
+      iconTint = colors.accentBlue,
       tag = "drawer_item_currencies",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.LOCAL_BACKUP,
       labelRes = R.string.nav_local_backup,
       icon = Icons.Default.Backup,
-      iconTint = Color(0xFF2E7D32),
+      iconTint = colors.creditText,
       tag = "drawer_item_local_backup",
     ),
     DrawerMenuEntry(
       destination = DrawerDestination.DRIVE_SYNC,
       labelRes = R.string.nav_drive_sync,
       icon = Icons.Default.AddToDrive,
-      iconTint = Color(0xFF0288D1),
+      iconTint = colors.accentBlue,
       tag = "drawer_item_drive_sync",
     ),
   )

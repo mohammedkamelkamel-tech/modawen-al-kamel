@@ -796,4 +796,86 @@ class ModawenDatabaseTest {
     val candidates = com.example.data.DatabaseBackupManager.listGoogleDriveRestoreCandidates(context)
     assertTrue(candidates.any { it.name == snapshotEntry.name })
   }
+
+  @Test
+  fun hourlyDriveSync_workRequest_autoBackupPrefs_andDriveRestClientParsing() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    // 1. التحقق من طلب المزامنة الساعية عبر WorkManager (كل ساعة + اشتراط الإنترنت)
+    val hourlyRequest = com.example.data.AutoBackupScheduler.buildHourlySyncWorkRequest()
+    assertTrue(
+      hourlyRequest.tags.contains(com.example.data.AutoBackupScheduler.TAG_HOURLY_SYNC_WORK)
+    )
+    assertEquals(
+      androidx.work.NetworkType.CONNECTED,
+      hourlyRequest.workSpec.constraints.requiredNetworkType,
+    )
+    assertEquals(3_600_000L, hourlyRequest.workSpec.intervalDuration)
+
+    // 2. التحقق من تخزين حالة مجلد التطبيق والمزامنة الساعية في AutoBackupPreferences
+    com.example.data.AutoBackupPreferences.saveDriveAppFolder(
+      context = context,
+      folderId = "folder_abc_123",
+      folderName = com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+    )
+    com.example.data.AutoBackupPreferences.setHourlySyncEnabled(context, true)
+    com.example.data.AutoBackupPreferences.recordSyncOutcome(
+      context = context,
+      isSuccess = true,
+      message = "نجحت المزامنة الساعية",
+      isHourly = true,
+      timestamp = 123_456_789L,
+    )
+    val prefsState = com.example.data.AutoBackupPreferences.getState(context)
+    assertEquals("folder_abc_123", prefsState.driveAppFolderId)
+    assertEquals(com.example.data.GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME, prefsState.driveAppFolderName)
+    assertTrue(prefsState.isDriveAuthorized)
+    assertTrue(prefsState.isHourlySyncEnabled)
+    assertEquals(123_456_789L, prefsState.lastHourlySyncAt)
+    assertEquals(true, prefsState.lastSyncIsSuccess)
+
+    // 3. التحقق من دوال بناء وقراءة JSON لـ Google Drive REST API v3 وتفسير الأخطاء
+    val folderJsonObj = org.json.JSONObject(
+      com.example.data.GoogleDriveRestClient.buildCreateFolderJson("Modawen Al-Kamel")
+    )
+    assertEquals("Modawen Al-Kamel", folderJsonObj.getString("name"))
+    assertEquals("application/vnd.google-apps.folder", folderJsonObj.getString("mimeType"))
+
+    val uploadMetaObj = org.json.JSONObject(
+      com.example.data.GoogleDriveRestClient.buildUploadMetadataJson(
+        fileName = "modawen_drive_2026_11_18.db",
+        parentFolderId = "folder_abc_123",
+      )
+    )
+    assertEquals("modawen_drive_2026_11_18.db", uploadMetaObj.getString("name"))
+    assertEquals("folder_abc_123", uploadMetaObj.getJSONArray("parents").getString(0))
+
+    val searchJson = """
+      {"files":[{"id":"drv_folder_99","name":"Modawen Al-Kamel"}]}
+    """.trimIndent()
+    assertEquals("drv_folder_99", com.example.data.GoogleDriveRestClient.parseFolderIdFromSearchJson(searchJson))
+
+    val listJson = """
+      {"files":[
+        {"id":"f1","name":"modawen_drive_2026_11_18.db","size":"24576","modifiedTime":"2026-11-18T10:15:30.000Z"},
+        {"id":"f2","name":"other_note.txt","size":"100","modifiedTime":"2026-11-18T10:00:00Z"}
+      ]}
+    """.trimIndent()
+    val remoteFiles = com.example.data.GoogleDriveRestClient.parseRemoteFilesJson(listJson)
+    assertEquals(1, remoteFiles.size)
+    assertEquals("f1", remoteFiles.first().id)
+    assertEquals(24576L, remoteFiles.first().sizeBytes)
+    assertTrue(remoteFiles.first().modifiedTimeMillis > 0L)
+
+    val authFailure = com.example.data.GoogleDriveRestClient.mapHttpFailure(
+      401,
+      """{"error":{"message":"Invalid Credentials"}}""",
+    )
+    assertTrue(authFailure.isAuthError)
+    assertTrue(authFailure.reasonAr.contains("401"))
+
+    val serverFailure = com.example.data.GoogleDriveRestClient.mapHttpFailure(503, "")
+    assertTrue(serverFailure.isNetworkError)
+    assertTrue(serverFailure.reasonAr.contains("503"))
+  }
 }

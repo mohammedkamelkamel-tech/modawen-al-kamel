@@ -18,13 +18,22 @@ data class BackupPreferencesState(
   val isDriveRetryPending: Boolean = false,
   val lastDriveErrorMessage: String? = null,
   val lastDriveErrorAt: Long? = null,
+  val driveAppFolderId: String? = null,
+  val driveAppFolderName: String = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+  val isDriveAuthorized: Boolean = false,
+  val isHourlySyncEnabled: Boolean = true,
+  val lastHourlySyncAt: Long? = null,
+  val lastSyncStatusMessage: String? = null,
+  val lastSyncIsSuccess: Boolean? = null,
+  val lastSyncStatusAt: Long? = null,
 )
 
 /**
  * إدارة تفضيلات النسخ الاحتياطي خارج قاعدة البيانات:
  * - مسار المجلد المحلي المخصص على ذاكرة الهاتف (SAF DocumentTree)
- * - مسار مجلد المزامنة السحابية / جوجل درايف (SAF DocumentTree)
- * - حالة انتظار إعادة المحاولة عند انقطاع الإنترنت وآخر رسالة خطأ للمزامنة
+ * - مسار مجلد المزامنة السحابية / جوجل درايف (SAF أو معرف مجلد Google Drive REST API)
+ * - حالة تفويض Google Drive والمجلد الرئيسي للتطبيق «Modawen Al-Kamel»
+ * - إعدادات المزامنة التلقائية كل ساعة وحالة آخر عملية مزامنة
  */
 object AutoBackupPreferences {
 
@@ -34,6 +43,14 @@ object AutoBackupPreferences {
   private const val KEY_DRIVE_RETRY_PENDING = "drive_retry_pending"
   private const val KEY_DRIVE_LAST_ERROR = "drive_last_error"
   private const val KEY_DRIVE_LAST_ERROR_AT = "drive_last_error_at"
+  private const val KEY_DRIVE_APP_FOLDER_ID = "drive_app_folder_id"
+  private const val KEY_DRIVE_APP_FOLDER_NAME = "drive_app_folder_name"
+  private const val KEY_DRIVE_AUTHORIZED = "drive_oauth_authorized"
+  private const val KEY_HOURLY_SYNC_ENABLED = "hourly_drive_sync_enabled"
+  private const val KEY_LAST_HOURLY_SYNC_AT = "last_hourly_drive_sync_at"
+  private const val KEY_LAST_SYNC_STATUS_MSG = "last_drive_sync_status_msg"
+  private const val KEY_LAST_SYNC_STATUS_OK = "last_drive_sync_status_ok"
+  private const val KEY_LAST_SYNC_STATUS_AT = "last_drive_sync_status_at"
 
   private val _stateFlow = MutableStateFlow(BackupPreferencesState())
 
@@ -47,6 +64,9 @@ object AutoBackupPreferences {
     val localUri = prefs.getString(KEY_LOCAL_TREE_URI, null)?.takeIf { it.isNotBlank() }
     val driveUri = prefs.getString(KEY_DRIVE_TREE_URI, null)?.takeIf { it.isNotBlank() }
     val errorAt = prefs.getLong(KEY_DRIVE_LAST_ERROR_AT, 0L).takeIf { it > 0L }
+    val hourlyAt = prefs.getLong(KEY_LAST_HOURLY_SYNC_AT, 0L).takeIf { it > 0L }
+    val syncStatusAt = prefs.getLong(KEY_LAST_SYNC_STATUS_AT, 0L).takeIf { it > 0L }
+    val hasSyncStatus = prefs.contains(KEY_LAST_SYNC_STATUS_OK)
     return BackupPreferencesState(
       localFolderUri = localUri,
       localFolderLabel = localUri?.let { formatTreeFolderLabel(it) },
@@ -55,6 +75,17 @@ object AutoBackupPreferences {
       isDriveRetryPending = prefs.getBoolean(KEY_DRIVE_RETRY_PENDING, false),
       lastDriveErrorMessage = prefs.getString(KEY_DRIVE_LAST_ERROR, null)?.takeIf { it.isNotBlank() },
       lastDriveErrorAt = errorAt,
+      driveAppFolderId = prefs.getString(KEY_DRIVE_APP_FOLDER_ID, null)?.takeIf { it.isNotBlank() },
+      driveAppFolderName = prefs.getString(
+        KEY_DRIVE_APP_FOLDER_NAME,
+        GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+      )?.takeIf { it.isNotBlank() } ?: GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+      isDriveAuthorized = prefs.getBoolean(KEY_DRIVE_AUTHORIZED, false),
+      isHourlySyncEnabled = prefs.getBoolean(KEY_HOURLY_SYNC_ENABLED, true),
+      lastHourlySyncAt = hourlyAt,
+      lastSyncStatusMessage = prefs.getString(KEY_LAST_SYNC_STATUS_MSG, null)?.takeIf { it.isNotBlank() },
+      lastSyncIsSuccess = if (hasSyncStatus) prefs.getBoolean(KEY_LAST_SYNC_STATUS_OK, false) else null,
+      lastSyncStatusAt = syncStatusAt,
     )
   }
 
@@ -112,15 +143,83 @@ object AutoBackupPreferences {
     return getLinkedFolderUri(context)?.let { formatTreeFolderLabel(it) }
   }
 
+  fun setHourlySyncEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putBoolean(KEY_HOURLY_SYNC_ENABLED, enabled)
+    }
+    refreshState(context)
+  }
+
+  fun isHourlySyncEnabled(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_HOURLY_SYNC_ENABLED, true)
+  }
+
+  fun setDriveAuthorized(context: Context, authorized: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putBoolean(KEY_DRIVE_AUTHORIZED, authorized)
+    }
+    refreshState(context)
+  }
+
+  fun saveDriveAppFolder(
+    context: Context,
+    folderId: String,
+    folderName: String = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+  ) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putString(KEY_DRIVE_APP_FOLDER_ID, folderId)
+      putString(KEY_DRIVE_APP_FOLDER_NAME, folderName)
+      putBoolean(KEY_DRIVE_AUTHORIZED, true)
+    }
+    refreshState(context)
+  }
+
+  fun clearDriveAppFolder(context: Context) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      remove(KEY_DRIVE_APP_FOLDER_ID)
+      putBoolean(KEY_DRIVE_AUTHORIZED, false)
+    }
+    refreshState(context)
+  }
+
+  fun getDriveAppFolderId(context: Context): String? {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_DRIVE_APP_FOLDER_ID, null)
+      ?.takeIf { it.isNotBlank() }
+  }
+
+  fun recordSyncOutcome(
+    context: Context,
+    isSuccess: Boolean,
+    message: String,
+    isHourly: Boolean,
+    timestamp: Long = System.currentTimeMillis(),
+  ) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putString(KEY_LAST_SYNC_STATUS_MSG, message)
+      putBoolean(KEY_LAST_SYNC_STATUS_OK, isSuccess)
+      putLong(KEY_LAST_SYNC_STATUS_AT, timestamp)
+      if (isSuccess && isHourly) {
+        putLong(KEY_LAST_HOURLY_SYNC_AT, timestamp)
+      }
+    }
+    refreshState(context)
+  }
+
   fun markDriveOfflineRetryPending(
     context: Context,
     errorMessage: String = DEFAULT_OFFLINE_DRIVE_ERROR,
     timestamp: Long = System.currentTimeMillis(),
+    retryWhenConnected: Boolean = true,
   ) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-      putBoolean(KEY_DRIVE_RETRY_PENDING, true)
+      putBoolean(KEY_DRIVE_RETRY_PENDING, retryWhenConnected)
       putString(KEY_DRIVE_LAST_ERROR, errorMessage)
       putLong(KEY_DRIVE_LAST_ERROR_AT, timestamp)
+      putString(KEY_LAST_SYNC_STATUS_MSG, errorMessage)
+      putBoolean(KEY_LAST_SYNC_STATUS_OK, false)
+      putLong(KEY_LAST_SYNC_STATUS_AT, timestamp)
     }
     refreshState(context)
   }

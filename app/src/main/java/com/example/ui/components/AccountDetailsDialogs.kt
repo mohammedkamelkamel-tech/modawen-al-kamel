@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,9 +65,8 @@ import com.example.data.PreferredSendApp
 import com.example.model.AccountSummary
 import com.example.model.CurrencyEntity
 import com.example.model.WhatsAppPreference
-import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -78,6 +78,7 @@ fun AccountAutoMessagesDialog(
   onDismiss: () -> Unit,
   onSave: (AccountAutoMessageConfig) -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   var detailLevel by remember { mutableStateOf(initialConfig.detailLevel) }
   var preferredApp by remember { mutableStateOf(initialConfig.preferredApp) }
   var applyOnSendTap by remember { mutableStateOf(initialConfig.applyOnSendButtonTap) }
@@ -165,7 +166,7 @@ fun AccountAutoMessagesDialog(
           Checkbox(
             checked = applyOnSendTap,
             onCheckedChange = { applyOnSendTap = it },
-            colors = CheckboxDefaults.colors(checkedColor = ModawenBlue),
+            colors = CheckboxDefaults.colors(checkedColor = colors.accentBlue),
           )
           Text(
             text = "إعتماد الإعدادات التلقائية عند الضغط على زر الإرسال",
@@ -187,7 +188,10 @@ fun AccountAutoMessagesDialog(
             )
           )
         },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier.testTag("save_account_auto_msg_button"),
       ) {
         Text("حفظ")
@@ -239,7 +243,10 @@ fun WhatsAppPreferenceDialog(
     confirmButton = {
       Button(
         onClick = { onSave(selected) },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier.testTag("save_whatsapp_version_button"),
       ) {
         Text("حفظ")
@@ -260,6 +267,7 @@ fun AccountReminderDialog(
   onDismiss: () -> Unit,
   onSave: (Long?) -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   var selectedMillis by remember {
     mutableStateOf(
       currentReminderMillis ?: (System.currentTimeMillis() + 24 * 60 * 60 * 1000L)
@@ -274,7 +282,7 @@ fun AccountReminderDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     icon = {
-      Icon(imageVector = Icons.Default.Alarm, contentDescription = null, tint = ModawenBlue)
+      Icon(imageVector = Icons.Default.Alarm, contentDescription = null, tint = colors.accentBlue)
     },
     title = {
       Text("إضافة تذكير للحساب", fontWeight = FontWeight.Bold)
@@ -286,7 +294,8 @@ fun AccountReminderDialog(
       ) {
         Surface(
           shape = RoundedCornerShape(10.dp),
-          color = ModawenBlueContainer.copy(alpha = 0.6f),
+          color = colors.blueContainer,
+          border = BorderStroke(1.dp, colors.cardBorder),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(modifier = Modifier.padding(12.dp)) {
@@ -299,7 +308,7 @@ fun AccountReminderDialog(
               text = dateText,
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
-              color = ModawenBlue,
+              color = colors.accentBlue,
             )
           }
         }
@@ -342,7 +351,7 @@ fun AccountReminderDialog(
             onClick = { onSave(null) },
             modifier = Modifier.align(Alignment.Start),
           ) {
-            Text("إزالة التذكير الحالي", color = DebitRed)
+            Text("إزالة التذكير الحالي", color = colors.debitText)
           }
         }
       }
@@ -350,7 +359,10 @@ fun AccountReminderDialog(
     confirmButton = {
       Button(
         onClick = { onSave(selectedMillis) },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier.testTag("save_reminder_button"),
       ) {
         Text("حفظ التذكير")
@@ -454,7 +466,10 @@ fun DateRangeFilterDialog(
 
         if (initialRange != null) {
           TextButton(onClick = onClearFilter) {
-            Text("إلغاء الفلترة وعرض جميع العمليات", color = DebitRed)
+            Text(
+              "إلغاء الفلترة وعرض جميع العمليات",
+              color = MaterialTheme.modawenColors.debitText,
+            )
           }
         }
       }
@@ -466,7 +481,10 @@ fun DateRangeFilterDialog(
           val safeEnd = maxOf(endOfDayMillis(startMillis), endOfDayMillis(endMillis))
           onApply(safeStart, safeEnd)
         },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier.testTag("apply_date_filter_button"),
       ) {
         Text("بحث")
@@ -550,7 +568,10 @@ fun DisplayOptionsDialog(
     confirmButton = {
       Button(
         onClick = { onApply(showTime, sortDescending) },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
       ) { Text("تطبيق") }
     },
     dismissButton = {
@@ -569,6 +590,7 @@ fun TransferAmountDialog(
   onDismiss: () -> Unit,
   onConfirmTransfer: (targetAccount: AccountSummary, currencyId: Long, amount: Double, details: String) -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   var selectedTarget by remember { mutableStateOf(targetAccounts.firstOrNull()) }
   var targetMenuExpanded by remember { mutableStateOf(false) }
   var selectedCurrencyId by remember { mutableStateOf(defaultCurrencyId) }
@@ -583,7 +605,7 @@ fun TransferAmountDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     icon = {
-      Icon(imageVector = Icons.Default.SwapHoriz, contentDescription = null, tint = ModawenBlue)
+      Icon(imageVector = Icons.Default.SwapHoriz, contentDescription = null, tint = colors.accentBlue)
     },
     title = { Text("تحويل مبلغ إلى حساب آخر", fontWeight = FontWeight.Bold) },
     text = {
@@ -596,14 +618,14 @@ fun TransferAmountDialog(
         Text(
           text = "من حساب: $sourceAccountName",
           style = MaterialTheme.typography.bodyMedium,
-          color = ModawenBlue,
+          color = colors.accentBlue,
           fontWeight = FontWeight.SemiBold,
         )
 
         if (targetAccounts.isEmpty()) {
           Text(
             text = "لا توجد حسابات أخرى مسجلة لإتمام التحويل إليها.",
-            color = DebitRed,
+            color = colors.debitText,
           )
         } else {
           ExposedDropdownMenuBox(
@@ -698,7 +720,10 @@ fun TransferAmountDialog(
           }
         },
         enabled = canConfirm,
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier.testTag("confirm_transfer_button"),
       ) {
         Text("تنفيذ التحويل")
@@ -732,7 +757,10 @@ fun SendChannelChooserDialog(
         )
         Button(
           onClick = onSendWhatsApp,
-          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = Color(0xFF25D366),
+            contentColor = Color.White,
+          ),
           modifier = Modifier
             .fillMaxWidth()
             .height(48.dp),
@@ -747,7 +775,11 @@ fun SendChannelChooserDialog(
             .fillMaxWidth()
             .height(48.dp),
         ) {
-          Icon(imageVector = Icons.Default.Sms, contentDescription = null, tint = ModawenBlue)
+          Icon(
+            imageVector = Icons.Default.Sms,
+            contentDescription = null,
+            tint = MaterialTheme.modawenColors.accentBlue,
+          )
           Spacer(modifier = Modifier.width(8.dp))
           Text("إرسال عبر رسالة نصية SMS", fontWeight = FontWeight.Bold)
         }
@@ -775,7 +807,7 @@ private fun AccountRadioOptionRow(
     RadioButton(
       selected = selected,
       onClick = onClick,
-      colors = RadioButtonDefaults.colors(selectedColor = ModawenBlue),
+      colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.modawenColors.accentBlue),
     )
     Text(
       text = label,

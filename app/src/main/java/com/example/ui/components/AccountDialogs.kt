@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,10 +81,8 @@ import com.example.model.CurrencyEntity
 import com.example.model.CurrencyWithCount
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
-import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -110,6 +109,7 @@ fun AddAccountDialog(
     openingBalanceType: TransactionType,
   ) -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   var name by remember { mutableStateOf("") }
   var phone by remember { mutableStateOf("") }
   var openingBalanceText by remember { mutableStateOf("") }
@@ -243,9 +243,9 @@ fun AddAccountDialog(
             RadioButton(
               selected = openingType == TransactionType.DEBIT,
               onClick = { openingType = TransactionType.DEBIT },
-              colors = RadioButtonDefaults.colors(selectedColor = DebitRed),
+              colors = RadioButtonDefaults.colors(selectedColor = colors.debitText),
             )
-            Text(debitLabel, color = DebitRed, fontWeight = FontWeight.SemiBold)
+            Text(debitLabel, color = colors.debitText, fontWeight = FontWeight.SemiBold)
           }
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -254,9 +254,9 @@ fun AddAccountDialog(
             RadioButton(
               selected = openingType == TransactionType.CREDIT,
               onClick = { openingType = TransactionType.CREDIT },
-              colors = RadioButtonDefaults.colors(selectedColor = CreditGreen),
+              colors = RadioButtonDefaults.colors(selectedColor = colors.creditText),
             )
-            Text(creditLabel, color = CreditGreen, fontWeight = FontWeight.SemiBold)
+            Text(creditLabel, color = colors.creditText, fontWeight = FontWeight.SemiBold)
           }
         }
 
@@ -343,6 +343,7 @@ fun TransactionFormDialog(
   ) -> Unit = { _, _, _, _, _, _ -> },
   onDelete: ((TransactionEntity) -> Unit)? = null,
 ) {
+  val colors = MaterialTheme.modawenColors
   val isEditing = existingTransaction != null
   var amountText by remember(existingTransaction) {
     mutableStateOf(
@@ -392,7 +393,8 @@ fun TransactionFormDialog(
     Surface(
       shape = RoundedCornerShape(22.dp),
       color = MaterialTheme.colorScheme.surface,
-      tonalElevation = 8.dp,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      tonalElevation = if (colors.isDark) 0.dp else 8.dp,
       modifier = Modifier
         .fillMaxWidth()
         .testTag("transaction_form_dialog"),
@@ -423,13 +425,15 @@ fun TransactionFormDialog(
         // اسم الحساب
         Surface(
           shape = RoundedCornerShape(10.dp),
-          color = MaterialTheme.colorScheme.background,
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          border = BorderStroke(1.dp, colors.cardBorder),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Text(
             text = accountName,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
           )
@@ -463,13 +467,13 @@ fun TransactionFormDialog(
             modifier = Modifier
               .size(48.dp)
               .clip(CircleShape)
-              .background(ModawenBlueContainer)
+              .background(colors.blueContainer)
               .testTag("toggle_calculator_button"),
           ) {
             Icon(
               imageVector = Icons.Default.Calculate,
               contentDescription = "حاسبة سريعة",
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
         }
@@ -486,7 +490,7 @@ fun TransactionFormDialog(
           Text(
             text = amountInWords,
             style = MaterialTheme.typography.bodySmall,
-            color = ModawenBlue,
+            color = colors.accentBlue,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Start,
             modifier = Modifier
@@ -540,7 +544,10 @@ fun TransactionFormDialog(
                       showCalculator = false
                     }
                   },
-                  colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = ModawenBlue,
+                    contentColor = Color.White,
+                  ),
                 ) {
                   Text("=")
                 }
@@ -556,7 +563,8 @@ fun TransactionFormDialog(
           Surface(
             onClick = { showCurrencyMenu = true },
             shape = RoundedCornerShape(10.dp),
-            color = ModawenBlueContainer.copy(alpha = 0.7f),
+            color = colors.blueContainer,
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth(),
           ) {
             Row(
@@ -570,19 +578,20 @@ fun TransactionFormDialog(
                 text = "العملة",
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
               )
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                   text = selectedCurrency?.name ?: "ريال",
                   style = MaterialTheme.typography.titleMedium,
                   fontWeight = FontWeight.Bold,
-                  color = ModawenBlue,
+                  color = colors.accentBlue,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(
                   imageVector = Icons.Default.Edit,
                   contentDescription = "تغيير العملة",
-                  tint = ModawenBlue,
+                  tint = colors.accentBlue,
                   modifier = Modifier.size(18.dp),
                 )
               }
@@ -610,7 +619,8 @@ fun TransactionFormDialog(
         Surface(
           onClick = { showDatePicker = true },
           shape = RoundedCornerShape(10.dp),
-          color = MaterialTheme.colorScheme.background,
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          border = BorderStroke(1.dp, colors.cardBorder),
           modifier = Modifier
             .fillMaxWidth()
             .testTag("tx_date_button"),
@@ -626,16 +636,21 @@ fun TransactionFormDialog(
               Icon(
                 imageVector = Icons.Default.CalendarToday,
                 contentDescription = null,
-                tint = ModawenBlue,
+                tint = colors.accentBlue,
                 modifier = Modifier.size(18.dp),
               )
               Spacer(modifier = Modifier.width(8.dp))
-              Text(text = "التاريخ", style = MaterialTheme.typography.bodyLarge)
+              Text(
+                text = "التاريخ",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
             }
             Text(
               text = formattedDate,
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
             )
           }
         }
@@ -666,12 +681,12 @@ fun TransactionFormDialog(
             modifier = Modifier
               .size(48.dp)
               .clip(CircleShape)
-              .background(ModawenBlueContainer),
+              .background(colors.blueContainer),
           ) {
             Icon(
               imageVector = if (attachmentUri != null) Icons.Default.AttachFile else Icons.Default.PhotoCamera,
               contentDescription = "إرفاق إيصال",
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
         }
@@ -706,14 +721,14 @@ fun TransactionFormDialog(
           TransactionTypeRadioPill(
             label = debitLabel,
             selected = txType == TransactionType.DEBIT,
-            accentColor = DebitRed,
+            accentColor = colors.debitText,
             onClick = { txType = TransactionType.DEBIT },
             modifier = Modifier.testTag("radio_debit"),
           )
           TransactionTypeRadioPill(
             label = creditLabel,
             selected = txType == TransactionType.CREDIT,
-            accentColor = CreditGreen,
+            accentColor = colors.creditText,
             onClick = { txType = TransactionType.CREDIT },
             modifier = Modifier.testTag("radio_credit"),
           )
@@ -729,7 +744,8 @@ fun TransactionFormDialog(
           }
           Surface(
             shape = RoundedCornerShape(10.dp),
-            color = ModawenBlueContainer.copy(alpha = 0.65f),
+            color = colors.blueContainer,
+            border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.35f)),
             modifier = Modifier
               .fillMaxWidth()
               .padding(top = 8.dp)
@@ -738,7 +754,7 @@ fun TransactionFormDialog(
             Text(
               text = "سيتم إرسال إشعار $channelLabel تلقائياً فور الحفظ",
               style = MaterialTheme.typography.labelMedium,
-              color = ModawenBlue,
+              color = colors.onBlueContainer,
               fontWeight = FontWeight.SemiBold,
               textAlign = TextAlign.Center,
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -770,7 +786,10 @@ fun TransactionFormDialog(
                 }
               },
               enabled = isValid,
-              colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = ModawenBlue,
+                contentColor = Color.White,
+              ),
               modifier = Modifier
                 .weight(1f)
                 .testTag("save_tx_button"),
@@ -780,7 +799,7 @@ fun TransactionFormDialog(
             if (onDelete != null) {
               OutlinedButton(
                 onClick = { onDelete(existingTransaction) },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = DebitRed),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.debitText),
                 modifier = Modifier.testTag("delete_tx_button"),
               ) {
                 Icon(
@@ -812,7 +831,10 @@ fun TransactionFormDialog(
                 }
               },
               enabled = isValid,
-              colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = ModawenBlue,
+                contentColor = Color.White,
+              ),
               modifier = Modifier
                 .weight(1f)
                 .testTag("save_tx_button"),
@@ -836,7 +858,10 @@ fun TransactionFormDialog(
                 }
               },
               enabled = isValid,
-              colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = ModawenBlue,
+                contentColor = Color.White,
+              ),
               modifier = Modifier
                 .weight(1f)
                 .testTag("save_and_add_tx_button"),

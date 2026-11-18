@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.ModawenApplication
 import com.example.R
+import com.example.model.AppSettingsEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,21 +25,25 @@ data class BackupExecutionResult(
   val localMirroredToCustomFolder: Boolean = false,
   val driveUploaded: Boolean = false,
   val driveOfflineFailed: Boolean = false,
+  val driveAuthMissing: Boolean = false,
   val snapshotName: String? = null,
+  val folderId: String? = null,
+  val folderName: String? = null,
   val message: String = "",
 )
 
 /**
- * منسق تنفيذ النسخ الاحتياطي التلقائي اليومي (محلي + جوجل درايف):
- * - يحفظ النسخة المحلية أولاً (وفي المجلد المخصص على ذاكرة الهاتف إن تم تحديده)
- * - يتحقق من توفر الإنترنت قبل مزامنة جوجل درايف، وعند الانقطاع يُظهر إشعاراً واضحاً
- *   ويُجدول إعادة المحاولة التلقائية عبر WorkManager فور عودة الاتصال.
+ * منسق تنفيذ النسخ الاحتياطي التلقائي اليومي والمزامنة الساعية (محلي + Google Drive مباشر):
+ * - يضمن وجود مجلد التطبيق «Modawen Al-Kamel» في Google Drive ويرفع النسخ داخله مباشرة عبر REST API
+ * - عند انقطاع الإنترنت أو غياب التفويض، يسجل سبب الخطأ بالتفصيل ويُظهر إشعاراً واضحاً للمستخدم
+ * - يجدول إعادة المحاولة التلقائية عبر WorkManager فور عودة الاتصال بالإنترنت
  */
 object BackupExecutionCoordinator {
 
   private const val CHANNEL_ID_DRIVE_BACKUP = "modawen_drive_sync"
   private const val CHANNEL_ID_DRIVE_ERROR = "modawen_drive_sync_error"
   private const val NOTIFICATION_ID_DRIVE_BACKUP = 7102
+  private const val NOTIFICATION_ID_HOURLY_SYNC = 7104
   private const val NOTIFICATION_ID_DRIVE_ERROR = 7103
   private val backupMutex = Mutex()
 
@@ -50,20 +55,44 @@ object BackupExecutionCoordinator {
       context = context,
       forceDriveSync = forceDriveSync,
       isRetryUpload = false,
+      isHourlySync = false,
     ).success
+  }
+
+  suspend fun executeHourlySyncWithResult(context: Context): BackupExecutionResult {
+    return executeScheduledBackupWithResult(
+      context = context,
+      forceDriveSync = false,
+      isRetryUpload = false,
+      isHourlySync = true,
+    )
   }
 
   suspend fun executeScheduledBackupWithResult(
     context: Context,
     forceDriveSync: Boolean = false,
     isRetryUpload: Boolean = false,
+    isHourlySync: Boolean = false,
   ): BackupExecutionResult {
     return backupMutex.withLock {
       val app = context.applicationContext as? ModawenApplication
         ?: return@withLock BackupExecutionResult(success = false, message = "تعذر الوصول إلى التطبيق")
       val settings = app.settingsRepository.appSettings.first()
-      val runLocal = settings.isAutoLocalBackupEnabled && !isRetryUpload
-      val runDrive = settings.isDriveSyncEnabled || forceDriveSync
+      val prefsState = AutoBackupPreferences.getState(context)
+
+      val hasDriveConfig = settings.isDriveSyncEnabled ||
+        settings.driveAccountEmail.isNotBlank() ||
+        prefsState.isDriveAuthorized ||
+        !prefsState.driveFolderUri.isNullOrBlank()
+
+      val runLocal = settings.isAutoLocalBackupEnabled && !isRetryUpload && !isHourlySync
+      val runDrive = when {
+        isHourlySync -> settings.isDriveSyncEnabled && prefsState.isHourlySyncEnabled
+        forceDriveSync || isRetryUpload -> true
+        settings.isDriveSyncEnabled -> true
+        runLocal && hasDriveConfig -> true
+        else -> false
+      }
 
       if (!runLocal && !runDrive) {
         return@withLock BackupExecutionResult(success = true)
@@ -72,7 +101,9 @@ object BackupExecutionCoordinator {
       val now = System.currentTimeMillis()
       var updated = settings
       var localMirrored = false
-      var driveMirroredToFolder = false
+      var driveMirroredToSafFolder = false
+      var uploadedFolderId: String? = prefsState.driveAppFolderId
+      var uploadedFolderName: String = prefsState.driveAppFolderName
       var latestSnapshotName: String? = null
 
       if (runLocal) {
@@ -101,17 +132,30 @@ object BackupExecutionCoordinator {
         latestSnapshotName = snapshot.name
 
         if (!NetworkConnectivityHelper.isInternetConnected(context)) {
-          val errorMsg = AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
+          val errorMsg = if (isHourlySync) {
+            "فشلت المزامنة الساعية لنسخة (${snapshot.name}): لا يوجد اتصال بالإنترنت حالياً. ستُعاد المحاولة تلقائياً فور عودة الاتصال."
+          } else {
+            AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
+          }
           AutoBackupPreferences.markDriveOfflineRetryPending(
             context = context,
             errorMessage = errorMsg,
             timestamp = now,
+            retryWhenConnected = true,
           )
           AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
           if (updated != settings) {
             app.settingsRepository.saveAppSettings(updated)
           }
-          postDriveOfflineErrorNotification(context = context, snapshotName = snapshot.name)
+          postDriveErrorNotification(
+            context = context,
+            title = if (isHourlySync) {
+              "مدونة الكامل • فشلت المزامنة الساعية (لا يوجد إنترنت)"
+            } else {
+              "مدونة الكامل • تعذر الرفع لجوجل درايف"
+            },
+            reason = errorMsg,
+          )
           return@withLock BackupExecutionResult(
             success = false,
             localSaved = runLocal,
@@ -123,34 +167,66 @@ object BackupExecutionCoordinator {
           )
         }
 
-        val linkedFolderUri = AutoBackupPreferences.getLinkedFolderUri(context)
-        if (!linkedFolderUri.isNullOrBlank()) {
-          driveMirroredToFolder = DatabaseBackupManager.mirrorBackupToSafTree(
-            context = context,
-            sourceFile = snapshot.file,
-            treeUriString = linkedFolderUri,
-          )
-          if (!driveMirroredToFolder) {
-            val folderErr =
-              "تعذر إكمال رفع النسخة إلى مجلد المزامنة السحابي. ستتم إعادة المحاولة تلقائياً عبر WorkManager."
+        val uploadOutcome = performDirectDriveUpload(
+          context = context,
+          settings = settings,
+          snapshot = snapshot,
+        )
+
+        if (uploadOutcome is DirectUploadOutcome.Failure) {
+          // محاولة الرفع عبر مجلد SAF المرتبط في حال عدم توفر OAuth فقط إذا كان المجلد مهيأ صراحةً ولم يكن خطأ شبكة
+          val linkedFolderUri = AutoBackupPreferences.getLinkedFolderUri(context)
+          if (!uploadOutcome.isNetworkError && !linkedFolderUri.isNullOrBlank()) {
+            driveMirroredToSafFolder = DatabaseBackupManager.mirrorBackupToSafTree(
+              context = context,
+              sourceFile = snapshot.file,
+              treeUriString = linkedFolderUri,
+            )
+          }
+
+          if (!driveMirroredToSafFolder) {
             AutoBackupPreferences.markDriveOfflineRetryPending(
               context = context,
-              errorMessage = folderErr,
+              errorMessage = uploadOutcome.reasonAr,
               timestamp = now,
+              retryWhenConnected = uploadOutcome.isNetworkError,
             )
-            AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
+            if (uploadOutcome.isNetworkError) {
+              AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
+            }
             if (updated != settings) {
               app.settingsRepository.saveAppSettings(updated)
             }
-            postDriveOfflineErrorNotification(context = context, snapshotName = snapshot.name)
+            postDriveErrorNotification(
+              context = context,
+              title = if (isHourlySync) {
+                "مدونة الكامل • فشلت المزامنة الساعية مع Google Drive"
+              } else {
+                "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
+              },
+              reason = uploadOutcome.reasonAr,
+            )
             return@withLock BackupExecutionResult(
               success = false,
               localSaved = runLocal,
               localMirroredToCustomFolder = localMirrored,
               driveUploaded = false,
-              driveOfflineFailed = true,
+              driveOfflineFailed = uploadOutcome.isNetworkError,
+              driveAuthMissing = uploadOutcome.isAuthError,
               snapshotName = snapshot.name,
-              message = folderErr,
+              message = uploadOutcome.reasonAr,
+            )
+          }
+        } else if (uploadOutcome is DirectUploadOutcome.Success) {
+          uploadedFolderId = uploadOutcome.folderId
+          uploadedFolderName = uploadOutcome.folderName
+
+          val linkedFolderUri = AutoBackupPreferences.getLinkedFolderUri(context)
+          if (!linkedFolderUri.isNullOrBlank()) {
+            driveMirroredToSafFolder = DatabaseBackupManager.mirrorBackupToSafTree(
+              context = context,
+              sourceFile = snapshot.file,
+              treeUriString = linkedFolderUri,
             )
           }
         }
@@ -159,6 +235,26 @@ object BackupExecutionCoordinator {
         AutoBackupScheduler.cancelPendingDriveRetry(context)
         clearErrorNotification(context)
         updated = updated.copy(lastDriveSyncAt = now)
+
+        val successDetails = when {
+          isHourlySync && uploadedFolderId != null ->
+            "نجحت المزامنة الساعية: تم رفع وتحديث (${snapshot.name}) داخل مجلد «$uploadedFolderName» على Google Drive."
+          isHourlySync ->
+            "نجحت المزامنة الساعية وتم تحديث (${snapshot.name}) في مجلد المزامنة المرتبط."
+          isRetryUpload && uploadedFolderId != null ->
+            "تم استئناف الاتصال ورفع (${snapshot.name}) مباشرة إلى مجلد «$uploadedFolderName» على Google Drive."
+          uploadedFolderId != null ->
+            "تم رفع النسخة (${snapshot.name}) مباشرة إلى Google Drive داخل مجلد «$uploadedFolderName» بنجاح."
+          else ->
+            "تم حفظ ومزامنة (${snapshot.name}) في مجلد Google Drive المرتبط بنجاح."
+        }
+        AutoBackupPreferences.recordSyncOutcome(
+          context = context,
+          isSuccess = true,
+          message = successDetails,
+          isHourly = isHourlySync,
+          timestamp = now,
+        )
       }
 
       if (updated != settings) {
@@ -166,13 +262,25 @@ object BackupExecutionCoordinator {
         AppSecurityManager.playNotificationSoundIfEnabled(context, settings.enableNotificationSound)
       }
 
-      if (runDrive && latestSnapshotName != null && (settings.notifyOnDriveSync || isRetryUpload)) {
+      if (runDrive && latestSnapshotName != null && (settings.notifyOnDriveSync || isRetryUpload || isHourlySync)) {
         postBackupSuccessNotification(
           context = context,
           snapshotName = latestSnapshotName,
-          mirroredToCloudFolder = driveMirroredToFolder,
+          folderName = uploadedFolderName,
+          uploadedToDriveCloud = uploadedFolderId != null,
+          mirroredToCloudFolder = driveMirroredToSafFolder,
           isRetryCompletion = isRetryUpload,
+          isHourlySync = isHourlySync,
         )
+      }
+
+      val finalMessage = when {
+        isHourlySync -> "نجحت المزامنة الساعية مع Google Drive داخل مجلد «$uploadedFolderName» (${latestSnapshotName ?: ""})"
+        isRetryUpload -> "تم استئناف الاتصال ورفع النسخة إلى Google Drive بنجاح"
+        runDrive && uploadedFolderId != null ->
+          "تم حفظ ورفع النسخة الاحتياطية مباشرة إلى Google Drive داخل مجلد «$uploadedFolderName» (${latestSnapshotName ?: ""})"
+        runDrive -> "تم حفظ ومزامنة النسخة في مجلد المزامنة المرتبط (${latestSnapshotName ?: ""})"
+        else -> "تم تنفيذ النسخ الاحتياطي اليومي المحلي بنجاح"
       }
 
       BackupExecutionResult(
@@ -182,12 +290,100 @@ object BackupExecutionCoordinator {
         driveUploaded = runDrive,
         driveOfflineFailed = false,
         snapshotName = latestSnapshotName,
-        message = if (isRetryUpload) {
-          "تم استئناف ورفع النسخة الاحتياطية إلى جوجل درايف بنجاح بعد عودة الإنترنت"
-        } else {
-          "تم تنفيذ النسخ الاحتياطي والمزامنة بنجاح"
-        },
+        folderId = uploadedFolderId,
+        folderName = uploadedFolderName,
+        message = finalMessage,
       )
+    }
+  }
+
+  private sealed interface DirectUploadOutcome {
+    data class Success(val folderId: String, val folderName: String) : DirectUploadOutcome
+    data class Failure(
+      val reasonAr: String,
+      val isAuthError: Boolean = false,
+      val isNetworkError: Boolean = false,
+    ) : DirectUploadOutcome
+  }
+
+  private suspend fun performDirectDriveUpload(
+    context: Context,
+    settings: AppSettingsEntity,
+    snapshot: BackupFileEntry,
+  ): DirectUploadOutcome {
+    val authResult = GoogleDriveRestClient.authorize(
+      context = context,
+      accountEmail = settings.driveAccountEmail.takeIf { it.isNotBlank() },
+    )
+    val accessToken = when (authResult) {
+      is DriveAuthResult.Authorized -> authResult.accessToken
+      is DriveAuthResult.NeedsUserConsent -> {
+        AutoBackupPreferences.setDriveAuthorized(context, false)
+        return DirectUploadOutcome.Failure(
+          reasonAr = "يتطلب الرفع المباشر إلى Google Drive تفويض الصلاحية: افتح شاشة «حفظ البيانات على جوجل درايف» واضغط «ربط وتفويض Google Drive».",
+          isAuthError = true,
+        )
+      }
+      is DriveAuthResult.Failed -> {
+        if (!authResult.isRecoverableOffline) {
+          AutoBackupPreferences.setDriveAuthorized(context, false)
+        }
+        return DirectUploadOutcome.Failure(
+          reasonAr = authResult.reasonAr,
+          isAuthError = !authResult.isRecoverableOffline,
+          isNetworkError = authResult.isRecoverableOffline,
+        )
+      }
+    }
+
+    val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
+    val folderResult = GoogleDriveRestClient.ensureAppFolderExists(
+      accessToken = accessToken,
+      folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+      cachedFolderId = cachedFolderId,
+    )
+    val folderInfo = when (folderResult) {
+      is DriveOperationResult.Success -> {
+        AutoBackupPreferences.saveDriveAppFolder(
+          context = context,
+          folderId = folderResult.data.id,
+          folderName = folderResult.data.name,
+        )
+        folderResult.data
+      }
+      is DriveOperationResult.Failure -> {
+        if (folderResult.isAuthError) {
+          AutoBackupPreferences.setDriveAuthorized(context, false)
+        }
+        return DirectUploadOutcome.Failure(
+          reasonAr = folderResult.reasonAr,
+          isAuthError = folderResult.isAuthError,
+          isNetworkError = folderResult.isNetworkError,
+        )
+      }
+    }
+
+    val uploadResult = GoogleDriveRestClient.uploadBackupFile(
+      accessToken = accessToken,
+      folderId = folderInfo.id,
+      folderName = folderInfo.name,
+      sourceFile = snapshot.file,
+    )
+    return when (uploadResult) {
+      is DriveOperationResult.Success -> DirectUploadOutcome.Success(
+        folderId = uploadResult.data.folderId,
+        folderName = uploadResult.data.folderName,
+      )
+      is DriveOperationResult.Failure -> {
+        if (uploadResult.isAuthError) {
+          AutoBackupPreferences.setDriveAuthorized(context, false)
+        }
+        DirectUploadOutcome.Failure(
+          reasonAr = uploadResult.reasonAr,
+          isAuthError = uploadResult.isAuthError,
+          isNetworkError = uploadResult.isNetworkError,
+        )
+      }
     }
   }
 
@@ -195,17 +391,29 @@ object BackupExecutionCoordinator {
     context: Context,
     snapshotName: String,
   ) {
+    val contentText =
+      "فشل رفع النسخة ($snapshotName) إلى جوجل درايف لعدم توفر الإنترنت. سيتم إعادة المحاولة تلقائياً فور عودة الاتصال."
+    postDriveErrorNotification(
+      context = context,
+      title = "مدونة الكامل • تعذر الرفع لجوجل درايف",
+      reason = contentText,
+    )
+  }
+
+  fun postDriveErrorNotification(
+    context: Context,
+    title: String,
+    reason: String,
+  ) {
     if (!hasNotificationPermission(context)) return
     ensureErrorNotificationChannel(context)
     val pendingIntent = createMainActivityPendingIntent(context, NOTIFICATION_ID_DRIVE_ERROR)
-    val contentText =
-      "فشل رفع النسخة ($snapshotName) إلى جوجل درايف لعدم توفر الإنترنت. سيتم إعادة المحاولة تلقائياً فور عودة الاتصال."
 
     val notification = NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_ERROR)
       .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle("مدونة الكامل • تعذر الرفع لجوجل درايف")
-      .setContentText(contentText)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+      .setContentTitle(title)
+      .setContentText(reason)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setContentIntent(pendingIntent)
       .setAutoCancel(true)
@@ -216,40 +424,68 @@ object BackupExecutionCoordinator {
     }
   }
 
-  private fun postBackupSuccessNotification(
+  fun postDriveSuccessNotification(
     context: Context,
-    snapshotName: String,
-    mirroredToCloudFolder: Boolean,
-    isRetryCompletion: Boolean,
+    title: String,
+    message: String,
+    isHourlySync: Boolean = false,
   ) {
     if (!hasNotificationPermission(context)) return
     ensureSuccessNotificationChannel(context)
-    val pendingIntent = createMainActivityPendingIntent(context, NOTIFICATION_ID_DRIVE_BACKUP)
-
-    val contentText = when {
-      isRetryCompletion && mirroredToCloudFolder ->
-        "تم استئناف الاتصال ورفع النسخة ($snapshotName) ومزامنتها في المجلد المرتبط بنجاح"
-      isRetryCompletion ->
-        "تمت إعادة المحاولة وتجهيز نسخة جوجل درايف ($snapshotName) بنجاح بعد عودة الإنترنت"
-      mirroredToCloudFolder ->
-        "تم حفظ ومزامنة النسخة التلقائية ($snapshotName) في المجلد المرتبط بنجاح"
-      else ->
-        "تم إنشاء النسخة اليومية التلقائية ($snapshotName) وحفظها بأمان"
-    }
+    val notifId = if (isHourlySync) NOTIFICATION_ID_HOURLY_SYNC else NOTIFICATION_ID_DRIVE_BACKUP
+    val pendingIntent = createMainActivityPendingIntent(context, notifId)
 
     val notification = NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_BACKUP)
       .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle("مدونة الكامل • النسخ الاحتياطي التلقائي")
-      .setContentText(contentText)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+      .setContentTitle(title)
+      .setContentText(message)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(message))
       .setPriority(NotificationCompat.PRIORITY_DEFAULT)
       .setContentIntent(pendingIntent)
       .setAutoCancel(true)
       .build()
 
     runCatching {
-      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_DRIVE_BACKUP, notification)
+      NotificationManagerCompat.from(context).notify(notifId, notification)
     }
+  }
+
+  private fun postBackupSuccessNotification(
+    context: Context,
+    snapshotName: String,
+    folderName: String,
+    uploadedToDriveCloud: Boolean,
+    mirroredToCloudFolder: Boolean,
+    isRetryCompletion: Boolean,
+    isHourlySync: Boolean,
+  ) {
+    val title = when {
+      isHourlySync -> "مدونة الكامل • نجحت المزامنة الساعية"
+      isRetryCompletion -> "مدونة الكامل • اكتمل الرفع لجوجل درايف"
+      else -> "مدونة الكامل • تم الرفع إلى Google Drive"
+    }
+
+    val contentText = when {
+      isHourlySync && uploadedToDriveCloud ->
+        "تمت المزامنة الساعية ورفع النسخة ($snapshotName) بنجاح إلى Google Drive داخل مجلد «$folderName»."
+      isHourlySync ->
+        "تمت المزامنة الساعية وحفظ النسخة ($snapshotName) في مجلد المزامنة بنجاح."
+      isRetryCompletion && uploadedToDriveCloud ->
+        "عاد الإنترنت وتم رفع النسخة ($snapshotName) بنجاح إلى Google Drive داخل مجلد «$folderName»."
+      uploadedToDriveCloud ->
+        "تم رفع النسخة الاحتياطية اليومية ($snapshotName) مباشرة إلى Google Drive داخل مجلد «$folderName» بنجاح."
+      mirroredToCloudFolder ->
+        "تم حفظ ومزامنة النسخة التلقائية ($snapshotName) في المجلد المرتبط بنجاح."
+      else ->
+        "تم إنشاء النسخة اليومية التلقائية ($snapshotName) وحفظها بأمان."
+    }
+
+    postDriveSuccessNotification(
+      context = context,
+      title = title,
+      message = contentText,
+      isHourlySync = isHourlySync,
+    )
   }
 
   private fun clearErrorNotification(context: Context) {
@@ -291,7 +527,7 @@ object BackupExecutionCoordinator {
       "النسخ الاحتياطي التلقائي ومزامنة جوجل درايف",
       NotificationManager.IMPORTANCE_DEFAULT,
     ).apply {
-      description = "إشعارات إتمام النسخ الاحتياطي اليومي لقاعدة بيانات مدونة الكامل"
+      description = "إشعارات تأكيد رفع النسخ اليومية والمزامنة الساعية إلى Google Drive"
     }
     manager.createNotificationChannel(channel)
   }
@@ -303,10 +539,10 @@ object BackupExecutionCoordinator {
     if (manager.getNotificationChannel(CHANNEL_ID_DRIVE_ERROR) != null) return
     val channel = NotificationChannel(
       CHANNEL_ID_DRIVE_ERROR,
-      "تنبيهات فشل المزامنة وانقطاع الإنترنت",
+      "تنبيهات فشل المزامنة والأخطاء السحابية",
       NotificationManager.IMPORTANCE_HIGH,
     ).apply {
-      description = "تنبيهات فشل رفع النسخة الاحتياطية إلى جوجل درايف عند انقطاع الإنترنت"
+      description = "تنبيهات سبب فشل مزامنة Google Drive (انقطاع الإنترنت أو الصلاحيات)"
     }
     manager.createNotificationChannel(channel)
   }

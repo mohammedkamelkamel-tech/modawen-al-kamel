@@ -53,6 +53,7 @@ class ModawenApplication : Application() {
           context = this@ModawenApplication,
           enabled = enabled,
           timeString = settings.autoLocalBackupTime,
+          driveSyncEnabled = settings.isDriveSyncEnabled,
         )
         if (enabled && DatabaseBackupManager.shouldRunDailyAutoBackup(settings)) {
           BackupExecutionCoordinator.executeScheduledBackupWithResult(this@ModawenApplication)

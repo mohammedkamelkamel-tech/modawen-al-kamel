@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,10 +54,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.CategoryEntity
 import com.example.model.CurrencyEntity
-import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.MainUiData
 
 @Composable
@@ -100,10 +99,12 @@ fun CategoriesManagementScreen(
           .testTag("categories_management_list"),
       ) {
         items(data.categories, key = { it.category.id }) { item ->
+          val colors = MaterialTheme.modawenColors
           Card(
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 1.dp),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("category_manage_card_${item.category.id}"),
@@ -119,17 +120,18 @@ fun CategoriesManagementScreen(
                 text = item.category.name,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
               )
 
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = ModawenBlueContainer,
+                color = colors.blueContainer,
               ) {
                 Text(
                   text = item.accountCount.toString(),
                   style = MaterialTheme.typography.titleMedium,
-                  color = ModawenBlue,
+                  color = colors.accentBlue,
                   fontWeight = FontWeight.Bold,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
@@ -144,7 +146,7 @@ fun CategoriesManagementScreen(
                 Icon(
                   imageVector = Icons.Default.Edit,
                   contentDescription = "تعديل التصنيف",
-                  tint = ModawenBlue,
+                  tint = colors.accentBlue,
                   modifier = Modifier.size(20.dp),
                 )
               }
@@ -157,7 +159,7 @@ fun CategoriesManagementScreen(
                   Icon(
                     imageVector = Icons.Default.DeleteOutline,
                     contentDescription = "حذف التصنيف",
-                    tint = DebitRed,
+                    tint = colors.debitText,
                     modifier = Modifier.size(20.dp),
                   )
                 }
@@ -245,11 +247,13 @@ fun CurrenciesManagementScreen(
       ) {
         items(data.currencies, key = { it.currency.id }) { item ->
           val cur = item.currency
+          val colors = MaterialTheme.modawenColors
           Card(
             onClick = { onSetDefault(cur.id) },
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+            border = BorderStroke(1.dp, colors.cardBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 1.dp),
             modifier = Modifier
               .fillMaxWidth()
               .testTag("currency_manage_card_${cur.id}"),
@@ -267,6 +271,7 @@ fun CurrenciesManagementScreen(
                     text = cur.name,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                   )
                   if (cur.symbol.isNotBlank()) {
                     Spacer(modifier = Modifier.width(6.dp))
@@ -281,7 +286,7 @@ fun CurrenciesManagementScreen(
                     Icon(
                       imageVector = Icons.Default.CheckCircle,
                       contentDescription = "العملة الافتراضية",
-                      tint = CreditGreen,
+                      tint = colors.creditText,
                       modifier = Modifier.size(20.dp),
                     )
                   }
@@ -296,13 +301,13 @@ fun CurrenciesManagementScreen(
 
               Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = ModawenBlueContainer,
+                color = colors.blueContainer,
               ) {
                 Text(
                   text = item.accountCount.toString(),
                   style = MaterialTheme.typography.titleMedium,
                   fontWeight = FontWeight.Bold,
-                  color = ModawenBlue,
+                  color = colors.accentBlue,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
               }
@@ -316,7 +321,7 @@ fun CurrenciesManagementScreen(
                 Icon(
                   imageVector = Icons.Default.Edit,
                   contentDescription = "تعديل العملة",
-                  tint = ModawenBlue,
+                  tint = colors.accentBlue,
                   modifier = Modifier.size(20.dp),
                 )
               }
@@ -329,7 +334,7 @@ fun CurrenciesManagementScreen(
                   Icon(
                     imageVector = Icons.Default.DeleteOutline,
                     contentDescription = "حذف العملة",
-                    tint = DebitRed,
+                    tint = colors.debitText,
                     modifier = Modifier.size(20.dp),
                   )
                 }

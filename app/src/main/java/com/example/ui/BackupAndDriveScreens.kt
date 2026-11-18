@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,7 +93,7 @@ import com.example.model.SyncFrequency
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.MainViewModel
 import java.io.File
 import java.text.SimpleDateFormat
@@ -279,7 +280,8 @@ fun LocalBackupScreen(
                     pendingRestoreFile = entry
                   },
                   shape = RoundedCornerShape(10.dp),
-                  color = ModawenBlueContainer.copy(alpha = 0.6f),
+                  color = MaterialTheme.modawenColors.blueContainer,
+                  border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
                   modifier = Modifier.fillMaxWidth(),
                 ) {
                   Column(modifier = Modifier.padding(10.dp)) {
@@ -429,17 +431,24 @@ fun DriveSyncScreen(
           )
         }
 
-        // البريد المتصل بجوجل درايف
+        // البريد المتصل بجوجل درايف ومجلد التطبيق السحابي
         DriveConnectedAccountCard(
           email = settings.driveAccountEmail,
           onEditClick = { showDriveEmailDialog = true },
+          folderReady = backupPrefsState.driveAppFolderId != null,
+          folderName = backupPrefsState.driveAppFolderName,
+          onAuthorizeClick = {
+            requestNotificationPermissionIfNeeded()
+            viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
+          },
         )
 
         // النسخ والاسترجاع الفوري على جوجل درايف
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+          elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -447,7 +456,11 @@ fun DriveSyncScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null, tint = ModawenBlue)
+              Icon(
+                imageVector = Icons.Default.AddToDrive,
+                contentDescription = null,
+                tint = MaterialTheme.modawenColors.accentBlue,
+              )
               Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = "النسخ الاحتياطي والاسترجاع عبر جوجل درايف",
@@ -456,7 +469,10 @@ fun DriveSyncScreen(
               )
             }
             Button(
-              onClick = { viewModel.backupToGoogleDrive(context, shareWithDriveApp = true) },
+              onClick = {
+                requestNotificationPermissionIfNeeded()
+                viewModel.backupToGoogleDrive(context, shareWithDriveApp = false)
+              },
               colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
               modifier = Modifier
                 .fillMaxWidth()
@@ -465,7 +481,18 @@ fun DriveSyncScreen(
             ) {
               Icon(imageVector = Icons.Default.Backup, contentDescription = null)
               Spacer(modifier = Modifier.width(8.dp))
-              Text("حفظ قاعدة البيانات على جوجل درايف")
+              Text("حفظ ورفع النسخة مباشرة على جوجل درايف")
+            }
+            OutlinedButton(
+              onClick = { viewModel.backupToGoogleDrive(context, shareWithDriveApp = true) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .testTag("drive_share_manual_button"),
+            ) {
+              Icon(imageVector = Icons.Default.Share, contentDescription = null)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("مشاركة ملف النسخة يدوياً")
             }
             OutlinedButton(
               onClick = {
@@ -499,7 +526,8 @@ fun DriveSyncScreen(
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+          elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -586,26 +614,87 @@ fun DriveSyncScreen(
               Text("إنشاء ملف جديد يومياً", style = MaterialTheme.typography.bodyLarge)
             }
 
+            val colors = MaterialTheme.modawenColors
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text("حالة المزامنة: ", fontWeight = FontWeight.Bold)
+              val syncOk = backupPrefsState.lastSyncIsSuccess
               Text(
-                text = if (settings.lastDriveSyncAt != null) "[تمت بنجاح]" else "[بانتظار المزامنة]",
-                color = if (settings.lastDriveSyncAt != null) CreditGreen else ModawenBlue,
+                text = when {
+                  syncOk == false -> "[فشلت آخر محاولة]"
+                  settings.lastDriveSyncAt != null -> "[تمت بنجاح]"
+                  else -> "[بانتظار المزامنة]"
+                },
+                color = when {
+                  syncOk == false -> colors.debitText
+                  settings.lastDriveSyncAt != null -> colors.creditText
+                  else -> colors.accentBlue
+                },
                 fontWeight = FontWeight.Bold,
               )
             }
             Text(
               text = settings.lastDriveSyncAt?.let {
-                "آخر عملية مزامنة تمت بتاريخ ${formatBackupDate(it)}"
-              } ?: "لم يتم تنفيذ مزامنة حتى الآن",
+                "آخر عملية مزامنة ناجحة بتاريخ ${formatBackupDate(it)}"
+              } ?: "لم يتم تنفيذ مزامنة ناجحة حتى الآن",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            backupPrefsState.lastSyncStatusMessage?.let { statusDetail ->
+              val isOk = backupPrefsState.lastSyncIsSuccess == true
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (isOk) colors.creditContainer else colors.debitContainer,
+                border = BorderStroke(1.dp, if (isOk) colors.creditText.copy(alpha = 0.4f) else colors.debitText.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = statusDetail,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = if (isOk) colors.creditText else colors.debitText,
+                  fontWeight = FontWeight.Medium,
+                  modifier = Modifier.padding(10.dp),
+                )
+              }
+            }
+
+            HorizontalDivider()
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "المزامنة التلقائية كل ساعة (Hourly Sync)",
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  text = backupPrefsState.lastHourlySyncAt?.let {
+                    "آخر مزامنة ساعية: ${formatBackupDate(it)}"
+                  } ?: "يرفع النسخة تلقائياً كل ساعة إلى مجلد «${backupPrefsState.driveAppFolderName}»",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = backupPrefsState.isHourlySyncEnabled,
+                onCheckedChange = { enabled ->
+                  if (enabled) requestNotificationPermissionIfNeeded()
+                  viewModel.toggleHourlyDriveSync(context, enabled)
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = ModawenBlue),
+                modifier = Modifier.testTag("switch_hourly_drive_sync"),
+              )
+            }
+
             // حالة الجدولة الخلفية وربط مجلد النسخ التلقائي
             Surface(
               shape = RoundedCornerShape(10.dp),
-              color = ModawenBlueContainer.copy(alpha = 0.5f),
+              color = colors.blueContainer,
+              border = BorderStroke(1.dp, colors.cardBorder),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Column(
@@ -620,14 +709,17 @@ fun DriveSyncScreen(
                   Icon(
                     imageVector = Icons.Default.CheckCircle,
                     contentDescription = null,
-                    tint = if (scheduleActive) CreditGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (scheduleActive) colors.creditText else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                   )
                   Text(
-                    text = if (scheduleActive) {
-                      "مجدول يومياً عبر WorkManager + AlarmManager الساعة ${settings.autoLocalBackupTime}"
-                    } else {
-                      "الجدولة التلقائية متوقفة حالياً — فعّل المزامنة أو الحفظ اليومي لتشغيلها بالخلفية"
+                    text = when {
+                      settings.isDriveSyncEnabled && backupPrefsState.isHourlySyncEnabled ->
+                        "مجدول كل ساعة + يومياً الساعة ${settings.autoLocalBackupTime} عبر WorkManager"
+                      scheduleActive ->
+                        "مجدول يومياً عبر WorkManager + AlarmManager الساعة ${settings.autoLocalBackupTime}"
+                      else ->
+                        "الجدولة التلقائية متوقفة حالياً — فعّل المزامنة أو الحفظ اليومي لتشغيلها بالخلفية"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
@@ -650,7 +742,7 @@ fun DriveSyncScreen(
                       Icon(
                         imageVector = Icons.Default.FolderOpen,
                         contentDescription = null,
-                        tint = ModawenBlue,
+                        tint = colors.accentBlue,
                         modifier = Modifier.size(18.dp),
                       )
                       Text(
@@ -666,7 +758,7 @@ fun DriveSyncScreen(
                       Icon(
                         imageVector = Icons.Default.LinkOff,
                         contentDescription = "إلغاء ربط المجلد",
-                        tint = DebitRed,
+                        tint = colors.debitText,
                       )
                     }
                   }
@@ -727,7 +819,8 @@ fun DriveSyncScreen(
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+          elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -788,14 +881,15 @@ fun DriveSyncScreen(
               Surface(
                 onClick = { showTimePickerDialog = true },
                 shape = RoundedCornerShape(10.dp),
-                color = ModawenBlueContainer,
+                color = MaterialTheme.modawenColors.blueContainer,
+                border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
                 modifier = Modifier.testTag("auto_backup_time_button"),
               ) {
                 Text(
                   text = settings.autoLocalBackupTime,
                   style = MaterialTheme.typography.titleMedium,
                   fontWeight = FontWeight.Bold,
-                  color = ModawenBlue,
+                  color = MaterialTheme.modawenColors.accentBlue,
                   modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
               }
@@ -852,7 +946,8 @@ fun DriveSyncScreen(
       currentEmail = settings.driveAccountEmail,
       onDismiss = { showDriveEmailDialog = false },
       onSave = { newEmail ->
-        onUpdateSettings { it.copy(driveAccountEmail = newEmail.trim()) }
+        requestNotificationPermissionIfNeeded()
+        viewModel.connectDriveEmailAndPrepareFolder(context, newEmail)
         showDriveEmailDialog = false
       },
     )
@@ -955,7 +1050,7 @@ fun DriveSyncScreen(
         Icon(
           imageVector = Icons.Default.WifiOff,
           contentDescription = null,
-          tint = DebitRed,
+          tint = MaterialTheme.modawenColors.debitText,
         )
       },
       title = {
@@ -994,9 +1089,11 @@ private fun DriveOfflineRetryBanner(
   onRetryNow: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   Card(
     shape = RoundedCornerShape(14.dp),
-    colors = CardDefaults.cardColors(containerColor = DebitRed.copy(alpha = 0.1f)),
+    colors = CardDefaults.cardColors(containerColor = colors.debitContainer),
+    border = BorderStroke(1.dp, colors.debitText.copy(alpha = 0.45f)),
     modifier = Modifier
       .fillMaxWidth()
       .testTag("drive_offline_retry_banner"),
@@ -1012,13 +1109,13 @@ private fun DriveOfflineRetryBanner(
         Icon(
           imageVector = Icons.Default.Warning,
           contentDescription = "تنبيه انقطاع الإنترنت",
-          tint = DebitRed,
+          tint = colors.debitText,
         )
         Text(
           text = "في انتظار اتصال الإنترنت لإعادة الرفع تلقائياً",
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
-          color = DebitRed,
+          color = colors.debitText,
         )
       }
       Text(
@@ -1065,7 +1162,8 @@ private fun LocalStoragePathCard(
   Card(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+    elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(
@@ -1087,6 +1185,7 @@ private fun LocalFolderPickerRow(
   onSelectFolder: () -> Unit,
   onClearFolder: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
       verticalAlignment = Alignment.CenterVertically,
@@ -1095,7 +1194,7 @@ private fun LocalFolderPickerRow(
       Icon(
         imageVector = Icons.Default.CreateNewFolder,
         contentDescription = null,
-        tint = ModawenBlue,
+        tint = colors.accentBlue,
       )
       Text(
         text = "مسار النسخ الاحتياطي في ذاكرة الهاتف",
@@ -1134,9 +1233,9 @@ private fun LocalFolderPickerRow(
             .height(46.dp)
             .testTag("reset_local_backup_folder_button"),
         ) {
-          Icon(imageVector = Icons.Default.LinkOff, contentDescription = "إعادة للمسار الافتراضي", tint = DebitRed)
+          Icon(imageVector = Icons.Default.LinkOff, contentDescription = "إعادة للمسار الافتراضي", tint = colors.debitText)
           Spacer(modifier = Modifier.width(4.dp))
-          Text("افتراضي", color = DebitRed)
+          Text("افتراضي", color = colors.debitText)
         }
       }
     }
@@ -1155,7 +1254,8 @@ private fun BackupActionCard(
   Card(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+    elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(
@@ -1195,9 +1295,11 @@ private fun BackupFileCard(
   onShare: () -> Unit,
   onDelete: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, colors.cardBorder),
     modifier = Modifier.fillMaxWidth(),
   ) {
     Row(
@@ -1220,13 +1322,13 @@ private fun BackupFileCard(
         )
       }
       IconButton(onClick = onRestore) {
-        Icon(imageVector = Icons.Default.Restore, contentDescription = "استرجاع", tint = RestoreGreen)
+        Icon(imageVector = Icons.Default.Restore, contentDescription = "استرجاع", tint = colors.creditText)
       }
       IconButton(onClick = onShare) {
-        Icon(imageVector = Icons.Default.Share, contentDescription = "مشاركة", tint = ModawenBlue)
+        Icon(imageVector = Icons.Default.Share, contentDescription = "مشاركة", tint = colors.accentBlue)
       }
       IconButton(onClick = onDelete) {
-        Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = "حذف", tint = DebitRed)
+        Icon(imageVector = Icons.Default.DeleteOutline, contentDescription = "حذف", tint = colors.debitText)
       }
     }
   }
@@ -1238,6 +1340,7 @@ private fun RestorePointsDialog(
   onSelectRestorePoint: (BackupFileEntry) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("نقاط الإسترجاع التلقائية", fontWeight = FontWeight.Bold) },
@@ -1258,7 +1361,8 @@ private fun RestorePointsDialog(
             Surface(
               onClick = { onSelectRestorePoint(point) },
               shape = RoundedCornerShape(10.dp),
-              color = ModawenBlueContainer.copy(alpha = 0.65f),
+              color = colors.blueContainer,
+              border = BorderStroke(1.dp, colors.cardBorder),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Row(
@@ -1271,9 +1375,10 @@ private fun RestorePointsDialog(
                   Text(
                     text = "${formatBackupDate(point.modifiedAt)} • ${formatFileSize(point.sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
-                Icon(imageVector = Icons.Default.Restore, contentDescription = "استرجاع", tint = RestoreGreen)
+                Icon(imageVector = Icons.Default.Restore, contentDescription = "استرجاع", tint = colors.creditText)
               }
             }
           }
@@ -1295,13 +1400,14 @@ private fun GoogleDriveRestoreDialog(
   onBrowseGoogleDrive: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   AlertDialog(
     onDismissRequest = onDismiss,
     icon = {
       Icon(
         imageVector = Icons.Default.AddToDrive,
         contentDescription = null,
-        tint = ModawenBlue,
+        tint = colors.accentBlue,
       )
     },
     title = {
@@ -1316,7 +1422,7 @@ private fun GoogleDriveRestoreDialog(
           Text(
             text = "حساب جوجل درايف: $driveEmail",
             style = MaterialTheme.typography.bodySmall,
-            color = ModawenBlue,
+            color = colors.accentBlue,
             fontWeight = FontWeight.SemiBold,
           )
         }
@@ -1330,7 +1436,7 @@ private fun GoogleDriveRestoreDialog(
 
         if (cloudBackups.isEmpty()) {
           Text(
-            text = "لا توجد نسخ محفوظة مكتشفة حالياً في المجلد المرتبط. يمكنك فتح Google Drive مباشرة لاختيار ملف النسخة الاحتياطية (.db).",
+            text = "لا توجد نسخ محفوظة مكتشفة حالياً في مجلد «Modawen Al-Kamel» أو المجلد المرتبط. يمكنك فتح Google Drive مباشرة لاختيار ملف النسخة الاحتياطية (.db).",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1346,11 +1452,12 @@ private fun GoogleDriveRestoreDialog(
               .height(200.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            items(cloudBackups, key = { "${it.name}_${it.modifiedAt}" }) { item ->
+            items(cloudBackups, key = { "${it.driveFileId ?: it.uri ?: it.name}_${it.modifiedAt}" }) { item ->
               Surface(
                 onClick = { onSelectCloudItem(item) },
                 shape = RoundedCornerShape(10.dp),
-                color = ModawenBlueContainer.copy(alpha = 0.65f),
+                color = colors.blueContainer,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("drive_cloud_backup_item"),
@@ -1365,19 +1472,20 @@ private fun GoogleDriveRestoreDialog(
                     Text(
                       text = item.sourceLabel,
                       style = MaterialTheme.typography.labelSmall,
-                      color = ModawenBlue,
+                      color = colors.accentBlue,
                     )
                     if (item.modifiedAt > 0L) {
                       Text(
                         text = "${formatBackupDate(item.modifiedAt)} • ${formatFileSize(item.sizeBytes)}",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     }
                   }
                   Icon(
                     imageVector = Icons.Default.CloudDownload,
                     contentDescription = "استرجاع من السحابة",
-                    tint = ModawenBlue,
+                    tint = colors.accentBlue,
                   )
                 }
               }

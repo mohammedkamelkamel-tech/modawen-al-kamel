@@ -6,7 +6,7 @@ import androidx.work.WorkerParameters
 
 /**
  * عامل الخلفية اليومي باستخدام WorkManager لتنفيذ النسخ الاحتياطي التلقائي
- * ومزامنة قاعدة البيانات على جوجل درايف، مع دعم إعادة المحاولة تلقائياً فور عودة الإنترنت.
+ * والرفع المباشر إلى مجلد التطبيق على Google Drive، مع إعادة المحاولة فور عودة الإنترنت.
  */
 class DailyDriveBackupWorker(
   appContext: Context,
@@ -27,7 +27,12 @@ class DailyDriveBackupWorker(
         forceDriveSync = forceDriveSync,
         isRetryUpload = isRetryUpload,
       )
-    }.getOrElse {
+    }.getOrElse { err ->
+      BackupExecutionCoordinator.postDriveErrorNotification(
+        context = applicationContext,
+        title = "مدونة الكامل • تعذر النسخ الاحتياطي التلقائي",
+        reason = "خطأ غير متوقع أثناء النسخ الاحتياطي التلقائي: ${err.localizedMessage ?: "خطأ"}",
+      )
       return Result.retry()
     }
 

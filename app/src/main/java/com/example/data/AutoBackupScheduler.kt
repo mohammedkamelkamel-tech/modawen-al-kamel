@@ -9,7 +9,9 @@ import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -17,25 +19,74 @@ import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 /**
- * منظم الجدولة اليومية للحفظ التلقائي لقاعدة البيانات ومزامنة جوجل درايف
- * باستخدام WorkManager (مع آلية إعادة المحاولة عند عودة الإنترنت) و AlarmManager.
+ * منظم الجدولة اليومية والساعية للحفظ التلقائي لقاعدة البيانات ومزامنة Google Drive
+ * باستخدام WorkManager (كل 24 ساعة يومياً + كل 1 ساعة للمزامنة السحابية + إعادة المحاولة عند عودة الإنترنت)
+ * و AlarmManager للتوقيت اليومي الدقيق.
  */
 object AutoBackupScheduler {
 
   private const val REQUEST_CODE_DAILY_BACKUP = 5023
   const val UNIQUE_DAILY_BACKUP_WORK = "modawen_daily_drive_backup"
+  const val UNIQUE_HOURLY_SYNC_WORK = "modawen_hourly_drive_sync"
   const val UNIQUE_IMMEDIATE_BACKUP_WORK = "modawen_immediate_drive_backup"
   const val UNIQUE_DRIVE_RETRY_WORK = "modawen_drive_retry_when_connected"
   const val TAG_DRIVE_RETRY_WORK = "tag_drive_retry_when_connected"
+  const val TAG_HOURLY_SYNC_WORK = "tag_hourly_drive_sync"
 
   fun scheduleOrCancel(
     context: Context,
     enabled: Boolean,
     timeString: String,
+    driveSyncEnabled: Boolean = enabled,
+    hourlySyncEnabled: Boolean = AutoBackupPreferences.isHourlySyncEnabled(context),
   ) {
     scheduleWorkManager(context = context, enabled = enabled, timeString = timeString)
     scheduleAlarmManager(context = context, enabled = enabled, timeString = timeString)
+    scheduleHourlySync(
+      context = context,
+      enabled = driveSyncEnabled && hourlySyncEnabled,
+    )
   }
+
+  /**
+   * جدولة المزامنة التلقائية مع Google Drive كل ساعة عبر WorkManager.
+   */
+  fun scheduleHourlySync(
+    context: Context,
+    enabled: Boolean,
+  ) {
+    runCatching {
+      val workManager = WorkManager.getInstance(context.applicationContext)
+      if (!enabled) {
+        workManager.cancelUniqueWork(UNIQUE_HOURLY_SYNC_WORK)
+        return
+      }
+      val hourlyRequest = buildHourlySyncWorkRequest()
+      workManager.enqueueUniquePeriodicWork(
+        UNIQUE_HOURLY_SYNC_WORK,
+        ExistingPeriodicWorkPolicy.UPDATE,
+        hourlyRequest,
+      )
+    }
+  }
+
+  fun buildHourlySyncWorkRequest(): PeriodicWorkRequest =
+    PeriodicWorkRequestBuilder<HourlyDriveSyncWorker>(
+      1,
+      TimeUnit.HOURS,
+    )
+      .setConstraints(
+        Constraints.Builder()
+          .setRequiredNetworkType(NetworkType.CONNECTED)
+          .build()
+      )
+      .setBackoffCriteria(
+        BackoffPolicy.EXPONENTIAL,
+        5,
+        TimeUnit.MINUTES,
+      )
+      .addTag(TAG_HOURLY_SYNC_WORK)
+      .build()
 
   /**
    * جدولة إعادة محاولة رفع نسخة جوجل درايف تلقائياً عبر WorkManager
@@ -43,26 +94,7 @@ object AutoBackupScheduler {
    */
   fun enqueueDriveRetryWhenConnected(context: Context) {
     runCatching {
-      val constraints = Constraints.Builder()
-        .setRequiredNetworkType(NetworkType.CONNECTED)
-        .build()
-
-      val retryRequest = OneTimeWorkRequestBuilder<DailyDriveBackupWorker>()
-        .setConstraints(constraints)
-        .setBackoffCriteria(
-          BackoffPolicy.EXPONENTIAL,
-          30,
-          TimeUnit.SECONDS,
-        )
-        .setInputData(
-          workDataOf(
-            DailyDriveBackupWorker.KEY_FORCE_DRIVE_SYNC to true,
-            DailyDriveBackupWorker.KEY_IS_RETRY_UPLOAD to true,
-          )
-        )
-        .addTag(TAG_DRIVE_RETRY_WORK)
-        .build()
-
+      val retryRequest = buildDriveRetryWorkRequest()
       WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
         UNIQUE_DRIVE_RETRY_WORK,
         ExistingWorkPolicy.REPLACE,
@@ -91,7 +123,7 @@ object AutoBackupScheduler {
     }
   }
 
-  fun buildDriveRetryWorkRequest() =
+  fun buildDriveRetryWorkRequest(): OneTimeWorkRequest =
     OneTimeWorkRequestBuilder<DailyDriveBackupWorker>()
       .setConstraints(
         Constraints.Builder()

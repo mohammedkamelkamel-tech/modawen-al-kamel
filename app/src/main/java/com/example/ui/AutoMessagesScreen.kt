@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +64,7 @@ import com.example.model.TransactionEntity
 import com.example.model.TransactionType
 import com.example.model.WhatsAppPreference
 import com.example.ui.theme.ModawenBlue
+import com.example.ui.theme.modawenColors
 
 private enum class TemplateFieldKey(val title: String) {
   INTRO("المقدمة"),
@@ -143,8 +146,9 @@ fun AutoMessagesScreen(
         Card(
           shape = RoundedCornerShape(16.dp),
           colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
           ),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -217,19 +221,45 @@ fun AutoMessagesScreen(
               fontWeight = FontWeight.SemiBold,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              val isStandard = settings.whatsappPreference == WhatsAppPreference.STANDARD
               FilterChip(
-                selected = settings.whatsappPreference == WhatsAppPreference.STANDARD,
+                selected = isStandard,
                 onClick = {
                   onSaveSettings { it.copy(whatsappPreference = WhatsAppPreference.STANDARD) }
                 },
                 label = { Text("واتساب العادي") },
+                colors = FilterChipDefaults.filterChipColors(
+                  containerColor = MaterialTheme.colorScheme.surface,
+                  labelColor = MaterialTheme.colorScheme.onSurface,
+                  selectedContainerColor = ModawenBlue,
+                  selectedLabelColor = Color.White,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = isStandard,
+                  borderColor = MaterialTheme.modawenColors.cardBorder,
+                  selectedBorderColor = ModawenBlue,
+                ),
               )
+              val isBusiness = settings.whatsappPreference == WhatsAppPreference.BUSINESS
               FilterChip(
-                selected = settings.whatsappPreference == WhatsAppPreference.BUSINESS,
+                selected = isBusiness,
                 onClick = {
                   onSaveSettings { it.copy(whatsappPreference = WhatsAppPreference.BUSINESS) }
                 },
                 label = { Text("واتساب للأعمال") },
+                colors = FilterChipDefaults.filterChipColors(
+                  containerColor = MaterialTheme.colorScheme.surface,
+                  labelColor = MaterialTheme.colorScheme.onSurface,
+                  selectedContainerColor = ModawenBlue,
+                  selectedLabelColor = Color.White,
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = isBusiness,
+                  borderColor = MaterialTheme.modawenColors.cardBorder,
+                  selectedBorderColor = ModawenBlue,
+                ),
               )
             }
           }
@@ -279,7 +309,8 @@ fun AutoMessagesScreen(
         Card(
           shape = RoundedCornerShape(14.dp),
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+          border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+          elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 2.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
           Column(
@@ -290,16 +321,18 @@ fun AutoMessagesScreen(
               text = "معاينة نص الإشعار التلقائي:",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
-              color = ModawenBlue,
+              color = MaterialTheme.modawenColors.accentBlue,
             )
             Surface(
               shape = RoundedCornerShape(10.dp),
               color = MaterialTheme.colorScheme.background,
+              border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
                 text = samplePreview,
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(12.dp),
               )
             }
@@ -315,7 +348,10 @@ fun AutoMessagesScreen(
                     preference = settings.whatsappPreference,
                   )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = Color(0xFF25D366),
+                  contentColor = Color.White,
+                ),
                 modifier = Modifier.weight(1f),
               ) {
                 Icon(
@@ -467,7 +503,8 @@ private fun TemplateFieldRow(
       onClick = onEditClick,
       shape = RoundedCornerShape(10.dp),
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-      elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+      border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
+      elevation = CardDefaults.cardElevation(defaultElevation = if (MaterialTheme.modawenColors.isDark) 0.dp else 1.dp),
       modifier = Modifier
         .weight(1f)
         .testTag(tag),
@@ -482,6 +519,7 @@ private fun TemplateFieldRow(
         Text(
           text = value,
           style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
           modifier = Modifier.weight(1f),
         )
         IconButton(
@@ -491,7 +529,7 @@ private fun TemplateFieldRow(
           Icon(
             imageVector = Icons.Default.Edit,
             contentDescription = "تعديل $label",
-            tint = ModawenBlue,
+            tint = MaterialTheme.modawenColors.accentBlue,
             modifier = Modifier.size(18.dp),
           )
         }

@@ -28,6 +28,7 @@ data class CloudBackupFileItem(
   val name: String,
   val uri: Uri? = null,
   val file: File? = null,
+  val driveFileId: String? = null,
   val sizeBytes: Long = 0L,
   val modifiedAt: Long = 0L,
   val sourceLabel: String = "",
@@ -248,6 +249,57 @@ object DatabaseBackupManager {
       }.orEmpty()
   }
 
+  suspend fun fetchGoogleDriveRestoreCandidates(
+    context: Context,
+    accountEmail: String? = null,
+  ): List<CloudBackupFileItem> {
+    val items = mutableListOf<CloudBackupFileItem>()
+    val seenNames = mutableSetOf<String>()
+
+    if (NetworkConnectivityHelper.isInternetConnected(context)) {
+      val auth = GoogleDriveRestClient.authorize(context, accountEmail)
+      if (auth is DriveAuthResult.Authorized) {
+        val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
+        val folderRes = GoogleDriveRestClient.ensureAppFolderExists(
+          accessToken = auth.accessToken,
+          folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+          cachedFolderId = cachedFolderId,
+        )
+        if (folderRes is DriveOperationResult.Success) {
+          AutoBackupPreferences.saveDriveAppFolder(
+            context = context,
+            folderId = folderRes.data.id,
+            folderName = folderRes.data.name,
+          )
+          val listRes = GoogleDriveRestClient.listBackupsInFolder(
+            accessToken = auth.accessToken,
+            folderId = folderRes.data.id,
+          )
+          if (listRes is DriveOperationResult.Success) {
+            for (remote in listRes.data) {
+              items += CloudBackupFileItem(
+                name = remote.name,
+                driveFileId = remote.id,
+                sizeBytes = remote.sizeBytes,
+                modifiedAt = remote.modifiedTimeMillis,
+                sourceLabel = "سحابة Google Drive • مجلد ${folderRes.data.name}",
+              )
+              seenNames += remote.name
+            }
+          }
+        }
+      }
+    }
+
+    for (localOrSaf in listGoogleDriveRestoreCandidates(context)) {
+      if (localOrSaf.name !in seenNames) {
+        items += localOrSaf
+        seenNames += localOrSaf.name
+      }
+    }
+    return items.sortedByDescending { it.modifiedAt }
+  }
+
   fun listGoogleDriveRestoreCandidates(context: Context): List<CloudBackupFileItem> {
     val items = mutableListOf<CloudBackupFileItem>()
     val seenNames = mutableSetOf<String>()
@@ -308,7 +360,7 @@ object DatabaseBackupManager {
           file = snap.file,
           sizeBytes = snap.sizeBytes,
           modifiedAt = snap.modifiedAt,
-          sourceLabel = "لقطة مزامنة جوجل درايف",
+          sourceLabel = "لقطة مزامنة محلية (غير مرفوعة أو محفوظة مؤقتاً)",
         )
       }
     }

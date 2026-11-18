@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -45,10 +46,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.ui.theme.CreditContainer
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.BatchDispatchStatus
 import com.example.viewmodel.BatchNotificationQueueState
 import com.example.viewmodel.PendingBatchNotification
@@ -125,10 +125,11 @@ fun BatchNotificationQueueDialog(
           }
         }
 
+        val colors = MaterialTheme.modawenColors
         LinearProgressIndicator(
           progress = { progress },
-          color = CreditGreen,
-          trackColor = ModawenBlueContainer,
+          color = colors.creditText,
+          trackColor = colors.blueContainer,
           modifier = Modifier.fillMaxWidth(),
         )
 
@@ -141,7 +142,8 @@ fun BatchNotificationQueueDialog(
           // خيار التبديل التلقائي للمحل التالي عند الرجوع من واتساب
           Surface(
             shape = RoundedCornerShape(12.dp),
-            color = ModawenBlueContainer.copy(alpha = 0.45f),
+            color = colors.blueContainer,
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth(),
           ) {
             Row(
@@ -259,14 +261,15 @@ private fun BatchNotificationItemCard(
 ) {
   val isDispatched = item.status == BatchDispatchStatus.DISPATCHED
   val isSkipped = item.status == BatchDispatchStatus.SKIPPED
+  val colors = MaterialTheme.modawenColors
 
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(
       containerColor = when {
-        isDispatched -> CreditContainer.copy(alpha = 0.45f)
-        isNext -> ModawenBlueContainer.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        isDispatched -> colors.creditContainer
+        isNext -> colors.blueContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
       }
     ),
     modifier = Modifier
@@ -274,9 +277,9 @@ private fun BatchNotificationItemCard(
       .border(
         width = 1.dp,
         color = when {
-          isDispatched -> CreditGreen.copy(alpha = 0.55f)
-          isNext -> ModawenBlue.copy(alpha = 0.65f)
-          else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+          isDispatched -> colors.creditText.copy(alpha = 0.55f)
+          isNext -> colors.accentBlue.copy(alpha = 0.7f)
+          else -> colors.cardBorder
         },
         shape = RoundedCornerShape(12.dp),
       )
@@ -298,6 +301,7 @@ private fun BatchNotificationItemCard(
             text = item.account.name,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text = buildString {
@@ -315,14 +319,14 @@ private fun BatchNotificationItemCard(
             text = "${formatMoney(item.latestTransaction.amount)} ${item.account.currencyName}",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = ModawenBlue,
+            color = colors.accentBlue,
           )
           Surface(
             shape = RoundedCornerShape(8.dp),
             color = when {
-              isDispatched -> CreditContainer
+              isDispatched -> colors.creditContainer
               isSkipped -> MaterialTheme.colorScheme.surfaceVariant
-              else -> ModawenBlueContainer
+              else -> colors.blueContainer
             },
           ) {
             Text(
@@ -335,9 +339,9 @@ private fun BatchNotificationItemCard(
               style = MaterialTheme.typography.labelSmall,
               fontWeight = FontWeight.Bold,
               color = when {
-                isDispatched -> CreditGreen
+                isDispatched -> colors.creditText
                 isSkipped -> MaterialTheme.colorScheme.onSurfaceVariant
-                else -> ModawenBlue
+                else -> colors.accentBlue
               },
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             )

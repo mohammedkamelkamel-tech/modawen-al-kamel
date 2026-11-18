@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,12 +68,9 @@ import com.example.data.ContactPickerHelper
 import com.example.model.AccountSummary
 import com.example.model.CategoryWithCount
 import com.example.model.CurrencyEntity
-import com.example.ui.theme.CreditContainer
-import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.DebitContainer
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
@@ -124,9 +122,11 @@ fun PhoneNumberWithContactPickerField(
         .weight(1f)
         .testTag("account_phone_input"),
     )
+    val colors = MaterialTheme.modawenColors
     Surface(
       shape = RoundedCornerShape(12.dp),
-      color = ModawenBlueContainer,
+      color = colors.blueContainer,
+      border = BorderStroke(1.dp, colors.cardBorder),
       modifier = Modifier.size(52.dp),
     ) {
       IconButton(
@@ -144,7 +144,7 @@ fun PhoneNumberWithContactPickerField(
         Icon(
           imageVector = Icons.Default.Contacts,
           contentDescription = "اختيار رقم من جهات الاتصال",
-          tint = ModawenBlue,
+          tint = colors.accentBlue,
         )
       }
     }
@@ -247,13 +247,15 @@ fun AccountOptionsDialog(
             .padding(14.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          val colors = MaterialTheme.modawenColors
           Surface(
             shape = RoundedCornerShape(10.dp),
             color = when {
-              isCredit -> CreditContainer
-              isDebit -> DebitContainer
-              else -> MaterialTheme.colorScheme.surfaceVariant
+              isCredit -> colors.creditContainer
+              isDebit -> colors.debitContainer
+              else -> MaterialTheme.colorScheme.surfaceContainerHigh
             },
+            border = BorderStroke(1.dp, colors.cardBorder),
             modifier = Modifier.fillMaxWidth(),
           ) {
             Row(
@@ -267,14 +269,15 @@ fun AccountOptionsDialog(
                 text = "الرصيد الحالي (${account.transactionCount} عملية)",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
                 text = balanceText,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = when {
-                  isCredit -> CreditGreen
-                  isDebit -> DebitRed
+                  isCredit -> colors.creditText
+                  isDebit -> colors.debitText
                   else -> MaterialTheme.colorScheme.onSurface
                 },
               )
@@ -285,8 +288,8 @@ fun AccountOptionsDialog(
             icon = Icons.AutoMirrored.Filled.ReceiptLong,
             title = "عرض كشف الحساب والعمليات",
             subtitle = "استعراض القيود، التصدير، والمراسلة",
-            tint = ModawenBlue,
-            containerColor = ModawenBlueContainer.copy(alpha = 0.55f),
+            tint = colors.accentBlue,
+            containerColor = colors.blueContainer,
             testTag = "account_option_open_details",
             onClick = onOpenDetails,
           )
@@ -295,8 +298,8 @@ fun AccountOptionsDialog(
             icon = Icons.Default.AddCircleOutline,
             title = "إضافة عملية جديدة",
             subtitle = "تقييد مبلغ ($debitLabel أو $creditLabel) لهذا الحساب",
-            tint = CreditGreen,
-            containerColor = CreditContainer.copy(alpha = 0.55f),
+            tint = colors.creditText,
+            containerColor = colors.creditContainer,
             testTag = "account_option_add_tx",
             onClick = onAddTransaction,
           )
@@ -305,8 +308,8 @@ fun AccountOptionsDialog(
             icon = Icons.Default.Edit,
             title = "تعديل بيانات العميل",
             subtitle = "تعديل الاسم أو رقم الهاتف من جهات الاتصال",
-            tint = ModawenBlue,
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            tint = colors.accentBlue,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             testTag = "account_option_edit",
             onClick = onEditAccount,
           )
@@ -317,8 +320,8 @@ fun AccountOptionsDialog(
             icon = Icons.Default.DeleteForever,
             title = "حذف الحساب نهائياً",
             subtitle = "إزالة الحساب وجميع عملياته مع تأكيد الحذف",
-            tint = DebitRed,
-            containerColor = DebitContainer.copy(alpha = 0.7f),
+            tint = colors.debitText,
+            containerColor = colors.debitContainer,
             testTag = "account_option_delete",
             onClick = onDeleteAccount,
           )
@@ -540,7 +543,7 @@ fun ConfirmDeleteAccountDialog(
       Icon(
         imageVector = Icons.Default.WarningAmber,
         contentDescription = null,
-        tint = DebitRed,
+        tint = MaterialTheme.modawenColors.debitText,
         modifier = Modifier.size(34.dp),
       )
     },
@@ -548,7 +551,7 @@ fun ConfirmDeleteAccountDialog(
       Text(
         text = "تأكيد حذف الحساب",
         fontWeight = FontWeight.Bold,
-        color = DebitRed,
+        color = MaterialTheme.modawenColors.debitText,
       )
     },
     text = {

@@ -154,7 +154,10 @@ fun PersonalProfileDestination(
             )
           }
         },
-        colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+        ),
         modifier = Modifier
           .fillMaxWidth()
           .height(50.dp)

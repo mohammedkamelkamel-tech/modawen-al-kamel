@@ -25,6 +25,7 @@ class BootBackupReceiver : BroadcastReceiver() {
           context = context.applicationContext,
           enabled = enabled,
           timeString = settings.autoLocalBackupTime,
+          driveSyncEnabled = settings.isDriveSyncEnabled,
         )
         if (enabled && DatabaseBackupManager.shouldRunDailyAutoBackup(settings)) {
           BackupExecutionCoordinator.executeScheduledBackup(context.applicationContext)

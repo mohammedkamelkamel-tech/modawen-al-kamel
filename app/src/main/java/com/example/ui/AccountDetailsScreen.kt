@@ -4,7 +4,9 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,12 +115,10 @@ import com.example.ui.components.TransactionFormDialog
 import com.example.ui.components.TransferAmountDialog
 import com.example.ui.components.WhatsAppPreferenceDialog
 import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.CreditGreenSoft
 import com.example.ui.theme.DebitRed
-import com.example.ui.theme.DebitRedSoft
 import com.example.ui.theme.ModawenBlue
 import com.example.ui.theme.ModawenBlueDark
-import com.example.ui.theme.ModawenFooterSurface
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.AccountDetailsUiData
 import com.example.viewmodel.AccountDetailsViewModel
 import com.example.viewmodel.UiState
@@ -322,7 +322,13 @@ fun AccountDetailsScreen(
                 },
               )
               DropdownMenuItem(
-                text = { Text("حذف الحساب نهائياً", color = DebitRed, fontWeight = FontWeight.Bold) },
+                text = {
+                  Text(
+                    "حذف الحساب نهائياً",
+                    color = MaterialTheme.modawenColors.debitText,
+                    fontWeight = FontWeight.Bold,
+                  )
+                },
                 onClick = {
                   showOverflowMenu = false
                   showDeleteAccountDialog = true
@@ -687,6 +693,7 @@ private fun AccountDetailsBody(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+      val colors = MaterialTheme.modawenColors
       // الهاتف وزر الاتصال المباشر
       Row(verticalAlignment = Alignment.CenterVertically) {
         if (summary.phoneNumber.isNotBlank()) {
@@ -695,13 +702,14 @@ private fun AccountDetailsBody(
             modifier = Modifier
               .size(44.dp)
               .clip(CircleShape)
-              .background(Color.White)
+              .background(colors.callButtonBg)
+              .border(1.dp, colors.cardBorder, CircleShape)
               .testTag("call_account_button"),
           ) {
             Icon(
               imageVector = Icons.Default.Call,
               contentDescription = stringResource(R.string.call_account_desc),
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
           Spacer(modifier = Modifier.width(8.dp))
@@ -709,6 +717,7 @@ private fun AccountDetailsBody(
             text = summary.phoneNumber,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
           )
         } else {
           Text(
@@ -722,7 +731,8 @@ private fun AccountDetailsBody(
       // شريط الأيقونات السريعة (العملات، الإرسال، التذكير، التحويل)
       Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, colors.cardBorder),
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -738,7 +748,7 @@ private fun AccountDetailsBody(
             Icon(
               imageVector = Icons.Default.AttachMoney,
               contentDescription = "الإنتقال السريع للعملات",
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
           IconButton(
@@ -750,7 +760,7 @@ private fun AccountDetailsBody(
             Icon(
               imageVector = Icons.AutoMirrored.Filled.Chat,
               contentDescription = "إرسال إشعار الرصيد",
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
           IconButton(
@@ -762,7 +772,7 @@ private fun AccountDetailsBody(
             Icon(
               imageVector = Icons.Default.AlarmAdd,
               contentDescription = "إضافة تذكير",
-              tint = if (entity.reminderTimestamp != null) CreditGreen else ModawenBlue,
+              tint = if (entity.reminderTimestamp != null) colors.creditText else colors.accentBlue,
             )
           }
           IconButton(
@@ -774,7 +784,7 @@ private fun AccountDetailsBody(
             Icon(
               imageVector = Icons.Default.SwapHoriz,
               contentDescription = "تحويل مبلغ",
-              tint = ModawenBlue,
+              tint = colors.accentBlue,
             )
           }
         }
@@ -799,7 +809,7 @@ private fun AccountDetailsBody(
               Icon(
                 imageVector = Icons.Default.AlarmAdd,
                 contentDescription = null,
-                tint = CreditGreen,
+                tint = MaterialTheme.modawenColors.creditText,
                 modifier = Modifier.size(16.dp),
               )
             },
@@ -814,7 +824,7 @@ private fun AccountDetailsBody(
               Icon(
                 imageVector = Icons.Default.DateRange,
                 contentDescription = null,
-                tint = ModawenBlue,
+                tint = MaterialTheme.modawenColors.accentBlue,
                 modifier = Modifier.size(16.dp),
               )
             },
@@ -895,7 +905,10 @@ private fun AccountDetailsBody(
           Spacer(modifier = Modifier.height(12.dp))
           Button(
             onClick = onAddTransactionClick,
-            colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ModawenBlue,
+              contentColor = Color.White,
+            ),
           ) {
             Icon(imageVector = Icons.Default.Add, contentDescription = null)
             Spacer(modifier = Modifier.width(6.dp))
@@ -946,9 +959,11 @@ private fun AccountCeilingCard(
     min(100, ((abs(summary.netBalance) / entity.debitCeiling) * 100).toInt())
   } else 0
 
+  val colors = MaterialTheme.modawenColors
   Card(
     shape = RoundedCornerShape(14.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    border = BorderStroke(1.dp, colors.cardBorder),
     modifier = modifier
       .fillMaxWidth()
       .clickable(onClick = onEditClick)
@@ -971,18 +986,20 @@ private fun AccountCeilingCard(
             text = "${stringResource(R.string.account_ceiling_label)} ",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text = creditLabel,
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = CreditGreen,
+            color = colors.creditText,
           )
         }
         Text(
           text = "( ${formatMoney(entity.creditCeiling)} )  $creditPercent%",
           style = MaterialTheme.typography.bodyLarge,
           fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
         )
         Switch(
           checked = entity.isCreditCeilingEnabled,
@@ -1003,18 +1020,20 @@ private fun AccountCeilingCard(
             text = "${stringResource(R.string.account_ceiling_label)} ",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
           )
           Text(
             text = debitLabel,
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = DebitRed,
+            color = colors.debitText,
           )
         }
         Text(
           text = "( ${formatMoney(entity.debitCeiling)} )  $debitPercent%",
           style = MaterialTheme.typography.bodyLarge,
           fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
         )
         Switch(
           checked = entity.isDebitCeilingEnabled,
@@ -1058,11 +1077,17 @@ private fun LedgerTransactionRow(
     SimpleDateFormat(pattern, Locale.US).format(Date(tx.timestamp))
   }
 
-  val amountBg = if (tx.type == TransactionType.CREDIT) CreditGreenSoft else DebitRedSoft
+  val colors = MaterialTheme.modawenColors
+  val amountBg = if (tx.type == TransactionType.CREDIT) colors.creditLedgerBg else colors.debitLedgerBg
   val balanceBg = when {
-    row.runningBalance > 0.0 -> CreditGreenSoft
-    row.runningBalance < 0.0 -> DebitRedSoft
+    row.runningBalance > 0.0 -> colors.creditLedgerBg
+    row.runningBalance < 0.0 -> colors.debitLedgerBg
     else -> MaterialTheme.colorScheme.surfaceVariant
+  }
+  val balanceTextColor = if (row.runningBalance == 0.0) {
+    MaterialTheme.colorScheme.onSurface
+  } else {
+    colors.ledgerCellText
   }
 
   Row(
@@ -1106,7 +1131,7 @@ private fun LedgerTransactionRow(
         text = formatMoney(tx.amount),
         style = MaterialTheme.typography.bodyLarge,
         fontWeight = FontWeight.Bold,
-        color = Color.Black,
+        color = colors.ledgerCellText,
         textAlign = TextAlign.Center,
       )
     }
@@ -1129,7 +1154,7 @@ private fun LedgerTransactionRow(
           Icon(
             imageVector = Icons.Default.AttachFile,
             contentDescription = "مرفق",
-            tint = ModawenBlue,
+            tint = colors.accentBlue,
             modifier = Modifier.size(14.dp),
           )
           Spacer(modifier = Modifier.width(2.dp))
@@ -1157,7 +1182,7 @@ private fun LedgerTransactionRow(
         text = formatMoney(abs(row.runningBalance)),
         style = MaterialTheme.typography.bodyLarge,
         fontWeight = FontWeight.Bold,
-        color = Color.Black,
+        color = balanceTextColor,
         textAlign = TextAlign.Center,
       )
     }
@@ -1171,6 +1196,7 @@ private fun AccountDetailsBottomBar(
   debitLabel: String,
   onAddTransactionClick: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -1181,8 +1207,9 @@ private fun AccountDetailsBottomBar(
   ) {
     Surface(
       shape = RoundedCornerShape(14.dp),
-      color = ModawenFooterSurface,
-      tonalElevation = 2.dp,
+      color = colors.footerSurface,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      tonalElevation = if (colors.isDark) 0.dp else 2.dp,
       modifier = Modifier
         .weight(1f)
         .testTag("details_bottom_summary"),
@@ -1201,13 +1228,13 @@ private fun AccountDetailsBottomBar(
             text = "$debitLabel: ${formatMoney(summary.totalDebit)}",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = DebitRed,
+            color = colors.debitText,
           )
           Text(
             text = "$creditLabel: ${formatMoney(summary.totalCredit)}",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = CreditGreen,
+            color = colors.creditText,
           )
         }
         Spacer(modifier = Modifier.height(2.dp))
@@ -1229,8 +1256,8 @@ private fun AccountDetailsBottomBar(
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
           color = when {
-            summary.netBalance > 0.0 -> CreditGreen
-            summary.netBalance < 0.0 -> DebitRed
+            summary.netBalance > 0.0 -> colors.creditText
+            summary.netBalance < 0.0 -> colors.debitText
             else -> MaterialTheme.colorScheme.onSurface
           },
           maxLines = 1,

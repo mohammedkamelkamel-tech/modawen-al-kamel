@@ -9,22 +9,108 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 
+@Immutable
+data class ModawenExtendedColors(
+  val isDark: Boolean,
+  val accentBlue: Color,
+  val blueContainer: Color,
+  val onBlueContainer: Color,
+  val creditText: Color,
+  val creditContainer: Color,
+  val creditLedgerBg: Color,
+  val debitText: Color,
+  val debitContainer: Color,
+  val debitLedgerBg: Color,
+  val ledgerCellText: Color,
+  val footerSurface: Color,
+  val cardBorder: Color,
+  val callButtonBg: Color,
+  val driveBannerBg: Color,
+  val driveBannerTitle: Color,
+  val driveBannerSubtitle: Color,
+)
+
+private val LightExtendedColors = ModawenExtendedColors(
+  isDark = false,
+  accentBlue = ModawenBlue,
+  blueContainer = ModawenBlueContainer,
+  onBlueContainer = ModawenOnBlueContainer,
+  creditText = CreditGreen,
+  creditContainer = CreditContainer,
+  creditLedgerBg = CreditGreenSoft,
+  debitText = DebitRed,
+  debitContainer = DebitContainer,
+  debitLedgerBg = DebitRedSoft,
+  ledgerCellText = Color(0xFF0E171D),
+  footerSurface = ModawenFooterSurface,
+  cardBorder = OutlineSubtle,
+  callButtonBg = Color.White,
+  driveBannerBg = Color(0xFFD2F8CE),
+  driveBannerTitle = Color(0xFF102A12),
+  driveBannerSubtitle = Color(0xFF1B4D1E),
+)
+
+private val DarkExtendedColors = ModawenExtendedColors(
+  isDark = true,
+  accentBlue = ModawenBlueLight,
+  blueContainer = DarkBlueContainer,
+  onBlueContainer = DarkOnBlueContainer,
+  creditText = CreditGreenDarkTheme,
+  creditContainer = DarkCreditContainer,
+  creditLedgerBg = DarkCreditRowBg,
+  debitText = DebitRedDarkTheme,
+  debitContainer = DarkDebitContainer,
+  debitLedgerBg = DarkDebitRowBg,
+  ledgerCellText = Color.White,
+  footerSurface = DarkFooterSurface,
+  cardBorder = DarkOutlineSubtle,
+  callButtonBg = DarkSurfaceElevated,
+  driveBannerBg = Color(0xFF173A26),
+  driveBannerTitle = Color(0xFFE6F8EB),
+  driveBannerSubtitle = Color(0xFFA5DFB6),
+)
+
+private val LocalModawenColors = staticCompositionLocalOf { LightExtendedColors }
+
+val MaterialTheme.modawenColors: ModawenExtendedColors
+  @Composable
+  @ReadOnlyComposable
+  get() = LocalModawenColors.current
+
 private val DarkColorScheme = darkColorScheme(
   primary = ModawenBlue,
   onPrimary = Color.White,
-  primaryContainer = ModawenBlueDark,
-  onPrimaryContainer = Color.White,
-  secondary = CreditGreenSoft,
-  tertiary = DebitRedSoft,
-  background = Color(0xFF10151A),
-  surface = Color(0xFF171F26),
-  onBackground = Color(0xFFEAF0F5),
-  onSurface = Color(0xFFEAF0F5),
+  primaryContainer = DarkBlueContainer,
+  onPrimaryContainer = DarkOnBlueContainer,
+  secondary = CreditGreenDarkTheme,
+  onSecondary = Color(0xFF05210E),
+  secondaryContainer = DarkCreditContainer,
+  onSecondaryContainer = CreditGreenDarkTheme,
+  tertiary = DebitRedDarkTheme,
+  onTertiary = Color(0xFF2B0709),
+  tertiaryContainer = DarkDebitContainer,
+  onTertiaryContainer = DebitRedDarkTheme,
+  background = DarkBackground,
+  onBackground = DarkTextPrimary,
+  surface = DarkSurface,
+  onSurface = DarkTextPrimary,
+  surfaceVariant = DarkSurfaceVariant,
+  onSurfaceVariant = DarkTextSecondary,
+  surfaceContainerLowest = DarkBackground,
+  surfaceContainerLow = DarkSurfaceLow,
+  surfaceContainer = DarkSurface,
+  surfaceContainerHigh = DarkSurfaceElevated,
+  surfaceContainerHighest = DarkSurfaceVariant,
+  outline = DarkOutline,
+  outlineVariant = DarkOutlineSubtle,
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -35,8 +121,11 @@ private val LightColorScheme = lightColorScheme(
   secondary = CreditGreen,
   onSecondary = Color.White,
   secondaryContainer = CreditContainer,
+  onSecondaryContainer = CreditGreen,
   tertiary = DebitRed,
+  onTertiary = Color.White,
   tertiaryContainer = DebitContainer,
+  onTertiaryContainer = DebitRed,
   background = ModawenSurface,
   surface = ModawenCard,
   surfaceVariant = ModawenFooterSurface,
@@ -60,9 +149,13 @@ fun ModawenAlKamelTheme(
     darkTheme -> DarkColorScheme
     else -> LightColorScheme
   }
+  val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
 
   // فرض اتجاه الواجهة من اليمين إلى اليسار (RTL) لدعم اللغة العربية بشكل كامل
-  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+  CompositionLocalProvider(
+    LocalLayoutDirection provides LayoutDirection.Rtl,
+    LocalModawenColors provides extendedColors,
+  ) {
     MaterialTheme(
       colorScheme = colorScheme,
       typography = Typography,

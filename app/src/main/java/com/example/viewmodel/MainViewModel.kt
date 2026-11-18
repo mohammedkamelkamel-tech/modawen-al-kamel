@@ -1,6 +1,9 @@
 package com.example.viewmodel
 
+import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -13,6 +16,9 @@ import com.example.data.BackupExecutionCoordinator
 import com.example.data.BackupFileEntry
 import com.example.data.CloudBackupFileItem
 import com.example.data.DatabaseBackupManager
+import com.example.data.DriveAuthResult
+import com.example.data.DriveOperationResult
+import com.example.data.GoogleDriveRestClient
 import com.example.data.MessageDispatcher
 import com.example.data.ModawenDatabase
 import com.example.data.NetworkConnectivityHelper
@@ -194,6 +200,9 @@ class MainViewModel(
 
   private val _driveNetworkAlert = MutableStateFlow<String?>(null)
   val driveNetworkAlert: StateFlow<String?> = _driveNetworkAlert.asStateFlow()
+
+  private val _pendingDriveConsent = MutableStateFlow<PendingIntent?>(null)
+  val pendingDriveConsent: StateFlow<PendingIntent?> = _pendingDriveConsent.asStateFlow()
 
   private data class FilterParams(
     val categoryId: Long?,
@@ -574,6 +583,7 @@ class MainViewModel(
           context = context,
           enabled = updated.isAutoLocalBackupEnabled || updated.isDriveSyncEnabled,
           timeString = updated.autoLocalBackupTime,
+          driveSyncEnabled = updated.isDriveSyncEnabled,
         )
       }
       _statusMessage.value = "تم حفظ الإعدادات"
@@ -715,19 +725,223 @@ class MainViewModel(
   }
 
   fun refreshBackupFiles(context: Context) {
+    val currentSettings = (uiState.value as? UiState.Success)?.data?.appSettings
     viewModelScope.launch(Dispatchers.IO) {
       AutoBackupPreferences.refreshState(context)
       _backupFiles.value = DatabaseBackupManager.listLocalBackups(context)
       _restorePoints.value = DatabaseBackupManager.listRestorePoints(context)
-      _driveCloudBackups.value = DatabaseBackupManager.listGoogleDriveRestoreCandidates(context)
+      _driveCloudBackups.value = DatabaseBackupManager.fetchGoogleDriveRestoreCandidates(
+        context = context,
+        accountEmail = currentSettings?.driveAccountEmail?.takeIf { it.isNotBlank() },
+      )
+    }
+  }
+
+  fun clearPendingDriveConsent() {
+    _pendingDriveConsent.value = null
+  }
+
+  fun toggleHourlyDriveSync(context: Context, enabled: Boolean) {
+    AutoBackupPreferences.setHourlySyncEnabled(context, enabled)
+    val settings = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
+    AutoBackupScheduler.scheduleHourlySync(
+      context = context,
+      enabled = enabled && settings.isDriveSyncEnabled,
+    )
+    _statusMessage.value = if (enabled) {
+      "تم تفعيل المزامنة التلقائية مع Google Drive كل ساعة (WorkManager)"
+    } else {
+      "تم إيقاف المزامنة التلقائية كل ساعة"
+    }
+  }
+
+  fun connectDriveEmailAndPrepareFolder(context: Context, rawEmail: String) {
+    val cleanEmail = rawEmail.trim()
+    val current = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
+    val emailChanged = !current.driveAccountEmail.equals(cleanEmail, ignoreCase = true)
+    val updated = current.copy(
+      driveAccountEmail = cleanEmail,
+      isDriveSyncEnabled = true,
+    )
+
+    viewModelScope.launch {
+      if (emailChanged) {
+        AutoBackupPreferences.clearDriveAppFolder(context)
+      }
+      settingsRepository.saveAppSettings(updated)
+      AutoBackupScheduler.scheduleOrCancel(
+        context = context,
+        enabled = true,
+        timeString = updated.autoLocalBackupTime,
+        driveSyncEnabled = true,
+      )
+      authorizeAndPrepareDriveFolder(context = context, accountEmail = cleanEmail)
+    }
+  }
+
+  fun authorizeAndPrepareDriveFolder(context: Context, accountEmail: String? = null) {
+    val targetEmail = accountEmail?.takeIf { it.isNotBlank() }
+      ?: (uiState.value as? UiState.Success)?.data?.appSettings?.driveAccountEmail?.takeIf { it.isNotBlank() }
+
+    viewModelScope.launch {
+      if (!NetworkConnectivityHelper.isInternetConnected(context)) {
+        _statusMessage.value =
+          "تم حفظ حساب جوجل درايف. سيتم التحقق من إنشاء مجلد «${GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME}» فور توفر الإنترنت."
+        return@launch
+      }
+
+      when (val auth = GoogleDriveRestClient.authorize(context, targetEmail)) {
+        is DriveAuthResult.NeedsUserConsent -> {
+          _pendingDriveConsent.value = auth.pendingIntent
+        }
+        is DriveAuthResult.Authorized -> {
+          ensureFolderAndNotify(context, auth.accessToken)
+        }
+        is DriveAuthResult.Failed -> {
+          AutoBackupPreferences.markDriveOfflineRetryPending(
+            context = context,
+            errorMessage = auth.reasonAr,
+            retryWhenConnected = auth.isRecoverableOffline,
+          )
+          _statusMessage.value = auth.reasonAr
+        }
+      }
+    }
+  }
+
+  fun onDriveConsentResult(context: Context, resultCode: Int, data: Intent?) {
+    _pendingDriveConsent.value = null
+    if (resultCode != Activity.RESULT_OK) {
+      val cancelMsg = "تم إلغاء منح صلاحية الوصول إلى Google Drive. لن يتمكن التطبيق من الرفع التلقائي للسحابة بدون التفويض."
+      AutoBackupPreferences.setDriveAuthorized(context, false)
+      AutoBackupPreferences.recordSyncOutcome(
+        context = context,
+        isSuccess = false,
+        message = cancelMsg,
+        isHourly = false,
+      )
+      _statusMessage.value = cancelMsg
+      return
+    }
+
+    val tokenRes = GoogleDriveRestClient.extractAccessTokenFromIntent(context, data)
+    tokenRes.onSuccess { accessToken ->
+      viewModelScope.launch {
+        ensureFolderAndNotify(context, accessToken)
+      }
+    }.onFailure { err ->
+      val msg = "تعذر إتمام تفويض Google Drive: ${err.localizedMessage ?: "خطأ"}"
+      AutoBackupPreferences.setDriveAuthorized(context, false)
+      AutoBackupPreferences.recordSyncOutcome(
+        context = context,
+        isSuccess = false,
+        message = msg,
+        isHourly = false,
+      )
+      _statusMessage.value = msg
+    }
+  }
+
+  private suspend fun ensureFolderAndNotify(context: Context, accessToken: String) {
+    val folderRes = withContext(Dispatchers.IO) {
+      GoogleDriveRestClient.ensureAppFolderExists(
+        accessToken = accessToken,
+        folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+        cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context),
+      )
+    }
+    when (folderRes) {
+      is DriveOperationResult.Success -> {
+        AutoBackupPreferences.saveDriveAppFolder(
+          context = context,
+          folderId = folderRes.data.id,
+          folderName = folderRes.data.name,
+        )
+        AutoBackupPreferences.clearDriveOfflineError(context)
+        val statusText = if (folderRes.data.newlyCreated) {
+          "تم ربط الحساب وإنشاء مجلد «${folderRes.data.name}» على Google Drive بنجاح"
+        } else {
+          "تم ربط الحساب وتجهيز مجلد «${folderRes.data.name}» على Google Drive بنجاح"
+        }
+        AutoBackupPreferences.recordSyncOutcome(
+          context = context,
+          isSuccess = true,
+          message = statusText,
+          isHourly = false,
+        )
+        _statusMessage.value = statusText
+        refreshBackupFiles(context)
+      }
+      is DriveOperationResult.Failure -> {
+        if (folderRes.isAuthError) {
+          AutoBackupPreferences.setDriveAuthorized(context, false)
+        }
+        AutoBackupPreferences.markDriveOfflineRetryPending(
+          context = context,
+          errorMessage = folderRes.reasonAr,
+          retryWhenConnected = folderRes.isNetworkError,
+        )
+        _statusMessage.value = folderRes.reasonAr
+      }
     }
   }
 
   fun restoreFromCloudItem(context: Context, item: CloudBackupFileItem) {
     when {
+      item.driveFileId != null -> restoreFromGoogleDriveFileId(context, item.driveFileId, item.name)
       item.uri != null -> restoreFromUri(context, item.uri)
       item.file != null -> restoreFromFile(context, item.file)
       else -> _statusMessage.value = "تعذر تحديد ملف النسخة السحابية"
+    }
+  }
+
+  private fun restoreFromGoogleDriveFileId(
+    context: Context,
+    fileId: String,
+    fileName: String,
+  ) {
+    val accountEmail = (uiState.value as? UiState.Success)?.data?.appSettings?.driveAccountEmail
+      ?.takeIf { it.isNotBlank() }
+    viewModelScope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          if (!NetworkConnectivityHelper.isInternetConnected(context)) {
+            throw IllegalStateException("لا يوجد اتصال بالإنترنت لتنزيل النسخة من Google Drive.")
+          }
+          val auth = GoogleDriveRestClient.authorize(context, accountEmail)
+          val token = when (auth) {
+            is DriveAuthResult.Authorized -> auth.accessToken
+            is DriveAuthResult.NeedsUserConsent -> {
+              _pendingDriveConsent.value = auth.pendingIntent
+              throw IllegalStateException("يرجى تفويض صلاحية Google Drive أولاً ثم إعادة المحاولة.")
+            }
+            is DriveAuthResult.Failed -> throw IllegalStateException(auth.reasonAr)
+          }
+          val tempFile = File(context.cacheDir, "drive_restore_${System.currentTimeMillis()}.db")
+          try {
+            when (val dl = GoogleDriveRestClient.downloadFile(token, fileId, tempFile)) {
+              is DriveOperationResult.Success -> {
+                val app = context.applicationContext as ModawenApplication
+                DatabaseBackupManager.restoreFromFile(
+                  context = context,
+                  database = app.database,
+                  sourceFile = tempFile,
+                  createUndoSnapshot = true,
+                )
+              }
+              is DriveOperationResult.Failure -> throw IllegalStateException(dl.reasonAr)
+            }
+          } finally {
+            tempFile.delete()
+          }
+        }
+      }.onSuccess {
+        refreshBackupFiles(context)
+        _statusMessage.value = "تم تنزيل واسترجاع «$fileName» من Google Drive بنجاح، جاري إعادة التحميل…"
+        DatabaseBackupManager.restartAppAfterRestore(context)
+      }.onFailure { err ->
+        _statusMessage.value = err.localizedMessage ?: "تعذر استرجاع النسخة من Google Drive"
+      }
     }
   }
 
@@ -823,61 +1037,62 @@ class MainViewModel(
     }
   }
 
-  fun backupToGoogleDrive(context: Context, shareWithDriveApp: Boolean = true) {
+  fun backupToGoogleDrive(context: Context, shareWithDriveApp: Boolean = false) {
     val current = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
-    viewModelScope.launch {
-      runCatching {
-        withContext(Dispatchers.IO) {
-          val app = context.applicationContext as ModawenApplication
-          val snapshot = DatabaseBackupManager.createDriveSyncSnapshot(
-            context = context,
-            database = app.database,
-            frequency = current.driveSyncFrequency,
-          )
-          if (!NetworkConnectivityHelper.isInternetConnected(context)) {
-            val offlineMsg = AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
-            AutoBackupPreferences.markDriveOfflineRetryPending(
+    if (shareWithDriveApp) {
+      viewModelScope.launch {
+        runCatching {
+          withContext(Dispatchers.IO) {
+            val app = context.applicationContext as ModawenApplication
+            DatabaseBackupManager.createDriveSyncSnapshot(
               context = context,
-              errorMessage = offlineMsg,
-              timestamp = System.currentTimeMillis(),
+              database = app.database,
+              frequency = current.driveSyncFrequency,
             )
-            AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
-            BackupExecutionCoordinator.postDriveOfflineErrorNotification(context, snapshot.name)
-            return@withContext Triple(snapshot, false, true)
           }
-
-          val linkedFolder = AutoBackupPreferences.getLinkedFolderUri(context)
-          val mirrored = if (!linkedFolder.isNullOrBlank()) {
-            DatabaseBackupManager.mirrorBackupToSafTree(context, snapshot.file, linkedFolder)
-          } else {
-            false
-          }
-          AutoBackupPreferences.clearDriveOfflineError(context)
-          AutoBackupScheduler.cancelPendingDriveRetry(context)
-          settingsRepository.saveAppSettings(
-            current.copy(lastDriveSyncAt = snapshot.modifiedAt)
-          )
-          Triple(snapshot, mirrored, false)
-        }
-      }.onSuccess { (snapshot, mirrored, isOffline) ->
-        if (isOffline) {
-          val msg = AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
-          _driveNetworkAlert.value = msg
-          _statusMessage.value = msg
-          return@onSuccess
-        }
-        if (shareWithDriveApp) {
+        }.onSuccess { snapshot ->
           DatabaseBackupManager.shareBackupFile(
             context = context,
             file = snapshot.file,
             preferGoogleDrive = true,
           )
+          _statusMessage.value = "تم تجهيز ملف النسخة (${snapshot.name}) للمشاركة اليدوية"
+        }.onFailure { err ->
+          _statusMessage.value = "تعذر تجهيز ملف المشاركة: ${err.localizedMessage ?: "خطأ"}"
         }
-        AppSecurityManager.playNotificationSoundIfEnabled(context, current.enableNotificationSound)
-        _statusMessage.value = if (mirrored) {
-          "تم حفظ نسخة جوجل درايف ومزامنتها في المجلد المرتبط (${snapshot.name})"
+      }
+      return
+    }
+
+    viewModelScope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          BackupExecutionCoordinator.executeScheduledBackupWithResult(
+            context = context.applicationContext,
+            forceDriveSync = true,
+          )
+        }
+      }.onSuccess { result ->
+        refreshBackupFiles(context)
+        if (result.success && result.driveUploaded) {
+          _driveNetworkAlert.value = null
+          _statusMessage.value = result.message
+        } else if (result.driveAuthMissing) {
+          val authCheck = withContext(Dispatchers.IO) {
+            GoogleDriveRestClient.authorize(
+              context = context,
+              accountEmail = current.driveAccountEmail.takeIf { it.isNotBlank() },
+            )
+          }
+          if (authCheck is DriveAuthResult.NeedsUserConsent) {
+            _pendingDriveConsent.value = authCheck.pendingIntent
+          }
+          _statusMessage.value = result.message
+        } else if (result.driveOfflineFailed) {
+          _driveNetworkAlert.value = result.message
+          _statusMessage.value = result.message
         } else {
-          "تم تجهيز وحفظ نسخة جوجل درايف (${snapshot.name})"
+          _statusMessage.value = result.message.ifBlank { "تعذر رفع النسخة إلى Google Drive" }
         }
       }.onFailure { err ->
         _statusMessage.value = "تعذر الحفظ على جوجل درايف: ${err.localizedMessage ?: "خطأ"}"
@@ -886,6 +1101,7 @@ class MainViewModel(
   }
 
   fun runBackgroundDriveSyncNow(context: Context) {
+    val current = (uiState.value as? UiState.Success)?.data?.appSettings ?: AppSettingsEntity()
     viewModelScope.launch {
       runCatching {
         withContext(Dispatchers.IO) {
@@ -899,11 +1115,22 @@ class MainViewModel(
         if (result.driveOfflineFailed) {
           _driveNetworkAlert.value = result.message
           _statusMessage.value = result.message
+        } else if (result.driveAuthMissing) {
+          val authCheck = withContext(Dispatchers.IO) {
+            GoogleDriveRestClient.authorize(
+              context = context,
+              accountEmail = current.driveAccountEmail.takeIf { it.isNotBlank() },
+            )
+          }
+          if (authCheck is DriveAuthResult.NeedsUserConsent) {
+            _pendingDriveConsent.value = authCheck.pendingIntent
+          }
+          _statusMessage.value = result.message
         } else if (result.success) {
           _driveNetworkAlert.value = null
           _statusMessage.value = result.message
         } else {
-          _statusMessage.value = result.message.ifBlank { "تعذر تشغيل النسخ الاحتياطي التلقائي" }
+          _statusMessage.value = result.message.ifBlank { "تعذر تشغيل المزامنة السحابية" }
         }
       }.onFailure { err ->
         _statusMessage.value = "تعذر تنفيذ المزامنة: ${err.localizedMessage ?: "خطأ"}"

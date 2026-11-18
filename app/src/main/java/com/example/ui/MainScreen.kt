@@ -3,8 +3,10 @@ package com.example.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +62,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -110,12 +113,10 @@ import com.example.ui.components.ModawenDrawerSheet
 import com.example.ui.components.PdfImportReviewDialog
 import com.example.ui.components.ReportsDialog
 import com.example.ui.components.TransactionFormDialog
-import com.example.ui.theme.CreditContainer
 import com.example.ui.theme.CreditGreen
-import com.example.ui.theme.DebitContainer
 import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenFooterSurface
+import com.example.ui.theme.modawenColors
 import com.example.viewmodel.AccountDetailsViewModel
 import com.example.viewmodel.AccountSortOrder
 import com.example.viewmodel.DrawerDestination
@@ -145,6 +146,22 @@ fun MainScreen(
   var isSessionUnlocked by rememberSaveable { mutableStateOf(false) }
   var launchLockChecked by rememberSaveable { mutableStateOf(false) }
 
+  val pendingDriveConsent by viewModel.pendingDriveConsent.collectAsStateWithLifecycle()
+  val driveConsentLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartIntentSenderForResult(),
+  ) { result ->
+    viewModel.onDriveConsentResult(context, result.resultCode, result.data)
+  }
+
+  LaunchedEffect(pendingDriveConsent) {
+    val intent = pendingDriveConsent ?: return@LaunchedEffect
+    runCatching {
+      driveConsentLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+    }.onFailure {
+      viewModel.clearPendingDriveConsent()
+    }
+  }
+
   LaunchedEffect(statusMessage) {
     statusMessage?.let { msg ->
       snackbarHostState.showSnackbar(msg)
@@ -167,6 +184,7 @@ fun MainScreen(
       context = context,
       enabled = settings.isAutoLocalBackupEnabled || settings.isDriveSyncEnabled,
       timeString = settings.autoLocalBackupTime,
+      driveSyncEnabled = settings.isDriveSyncEnabled,
     )
   }
 
@@ -216,7 +234,7 @@ fun MainScreen(
           Text(
             text = state.message,
             style = MaterialTheme.typography.bodyLarge,
-            color = DebitRed,
+            color = MaterialTheme.modawenColors.debitText,
           )
         }
       }
@@ -261,6 +279,9 @@ fun MainScreen(
                     settings = data.appSettings,
                     currencies = data.currencies,
                     onUpdate = { transform -> viewModel.updateAppSettings(context, transform) },
+                    onConnectDriveEmail = { email ->
+                      viewModel.connectDriveEmailAndPrepareFolder(context, email)
+                    },
                     onPerformAnnualClosing = { cutoff -> viewModel.performAnnualClosing(context, cutoff) },
                     onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                     onBack = viewModel::navigateBackToMain,
@@ -573,6 +594,7 @@ private fun AccountsDashboardScaffold(
           Surface(
             shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
             tonalElevation = 1.dp,
           ) {
             Row(
@@ -582,14 +604,14 @@ private fun AccountsDashboardScaffold(
               Text(
                 text = "(${data.accounts.size})",
                 style = MaterialTheme.typography.titleMedium,
-                color = ModawenBlue,
+                color = MaterialTheme.modawenColors.accentBlue,
                 fontWeight = FontWeight.Bold,
               )
               Spacer(modifier = Modifier.width(6.dp))
               Icon(
                 imageVector = Icons.Default.Group,
                 contentDescription = null,
-                tint = ModawenBlue,
+                tint = MaterialTheme.modawenColors.accentBlue,
                 modifier = Modifier.size(20.dp),
               )
             }
@@ -602,6 +624,11 @@ private fun AccountsDashboardScaffold(
             onValueChange = viewModel::onSearchQueryChange,
             placeholder = { Text(stringResource(R.string.search_accounts_hint)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedContainerColor = MaterialTheme.colorScheme.surface,
+              unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            ),
             leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
             modifier = Modifier
               .fillMaxWidth()
@@ -617,13 +644,22 @@ private fun AccountsDashboardScaffold(
           modifier = Modifier.testTag("categories_row"),
         ) {
           item {
+            val selectedAll = data.selectedCategoryId == null
             FilterChip(
-              selected = data.selectedCategoryId == null,
+              selected = selectedAll,
               onClick = { viewModel.selectCategory(null) },
               label = { Text(stringResource(R.string.all_categories)) },
               colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                labelColor = MaterialTheme.colorScheme.onSurface,
                 selectedContainerColor = ModawenBlue,
                 selectedLabelColor = Color.White,
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selectedAll,
+                borderColor = MaterialTheme.modawenColors.cardBorder,
+                selectedBorderColor = ModawenBlue,
               ),
               modifier = Modifier.testTag("category_chip_all"),
             )
@@ -632,13 +668,22 @@ private fun AccountsDashboardScaffold(
             items = data.categories.filter { it.category.isEnabled },
             key = { it.category.id },
           ) { item ->
+            val isSelected = data.selectedCategoryId == item.category.id
             FilterChip(
-              selected = data.selectedCategoryId == item.category.id,
+              selected = isSelected,
               onClick = { viewModel.selectCategory(item.category.id) },
               label = { Text("${item.category.name} (${item.accountCount})") },
               colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                labelColor = MaterialTheme.colorScheme.onSurface,
                 selectedContainerColor = ModawenBlue,
                 selectedLabelColor = Color.White,
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = MaterialTheme.modawenColors.cardBorder,
+                selectedBorderColor = ModawenBlue,
               ),
               modifier = Modifier.testTag("category_chip_${item.category.id}"),
             )
@@ -652,17 +697,43 @@ private fun AccountsDashboardScaffold(
           modifier = Modifier.testTag("currencies_row"),
         ) {
           item {
+            val selectedAllCur = data.selectedCurrencyId == null
             FilterChip(
-              selected = data.selectedCurrencyId == null,
+              selected = selectedAllCur,
               onClick = { viewModel.selectCurrency(null) },
               label = { Text(stringResource(R.string.all_currencies)) },
+              colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                labelColor = MaterialTheme.colorScheme.onSurface,
+                selectedContainerColor = ModawenBlue,
+                selectedLabelColor = Color.White,
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selectedAllCur,
+                borderColor = MaterialTheme.modawenColors.cardBorder,
+                selectedBorderColor = ModawenBlue,
+              ),
             )
           }
           items(items = data.currencies, key = { it.currency.id }) { item ->
+            val isCurSelected = data.selectedCurrencyId == item.currency.id
             FilterChip(
-              selected = data.selectedCurrencyId == item.currency.id,
+              selected = isCurSelected,
               onClick = { viewModel.selectCurrency(item.currency.id) },
               label = { Text(item.currency.name) },
+              colors = FilterChipDefaults.filterChipColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                labelColor = MaterialTheme.colorScheme.onSurface,
+                selectedContainerColor = ModawenBlue,
+                selectedLabelColor = Color.White,
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isCurSelected,
+                borderColor = MaterialTheme.modawenColors.cardBorder,
+                selectedBorderColor = ModawenBlue,
+              ),
               modifier = Modifier.testTag("currency_chip_${item.currency.id}"),
             )
           }
@@ -692,6 +763,11 @@ private fun AccountsDashboardScaffold(
                   onValueChange = viewModel::onSearchQueryChange,
                   placeholder = { Text(stringResource(R.string.search_accounts_hint)) },
                   singleLine = true,
+                  shape = RoundedCornerShape(12.dp),
+                  colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                  ),
                   leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
                   modifier = Modifier
                     .fillMaxWidth()
@@ -815,7 +891,10 @@ private fun AccountsDashboardScaffold(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          CircularProgressIndicator(modifier = Modifier.size(24.dp), color = ModawenBlue)
+          CircularProgressIndicator(
+            modifier = Modifier.size(24.dp),
+            color = MaterialTheme.modawenColors.accentBlue,
+          )
           Text(
             text = "جاري تحليل تقرير الـ PDF ومطابقة الحسابات…",
             style = MaterialTheme.typography.bodyLarge,
@@ -937,15 +1016,21 @@ private fun AccountSummaryCard(
 ) {
   val isCredit = account.netBalance > 0.0
   val isDebit = account.netBalance < 0.0
+  val colors = MaterialTheme.modawenColors
   val balanceColor = when {
-    isCredit -> CreditGreen
-    isDebit -> DebitRed
+    isCredit -> colors.creditText
+    isDebit -> colors.debitText
     else -> MaterialTheme.colorScheme.onSurface
   }
+  val badgeBg = when {
+    isCredit -> CreditGreen
+    isDebit -> DebitRed
+    else -> MaterialTheme.colorScheme.outline
+  }
   val indicatorBg = when {
-    isCredit -> CreditContainer
-    isDebit -> DebitContainer
-    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    isCredit -> colors.creditContainer
+    isDebit -> colors.debitContainer
+    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
   }
   val indicatorIcon = when {
     isCredit -> Icons.Default.KeyboardArrowUp
@@ -956,7 +1041,8 @@ private fun AccountSummaryCard(
   Card(
     shape = RoundedCornerShape(12.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    border = BorderStroke(1.dp, colors.cardBorder),
+    elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp),
     modifier = Modifier
       .fillMaxWidth()
       .clickable(onClick = onCardClick)
@@ -982,7 +1068,7 @@ private fun AccountSummaryCard(
           Icon(
             imageVector = Icons.Default.NoteAdd,
             contentDescription = stringResource(R.string.add_transaction_action),
-            tint = ModawenBlue,
+            tint = colors.accentBlue,
             modifier = Modifier.size(26.dp),
           )
         }
@@ -1013,6 +1099,7 @@ private fun AccountSummaryCard(
           text = account.name,
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1063,7 +1150,7 @@ private fun AccountSummaryCard(
           modifier = Modifier
             .size(24.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(balanceColor.copy(alpha = if (account.netBalance == 0.0) 0.45f else 0.9f)),
+            .background(badgeBg),
         ) {
           Icon(
             imageVector = indicatorIcon,
@@ -1085,6 +1172,7 @@ private fun BottomSummaryAndFabBar(
   currencyName: String,
   onAddAccountClick: () -> Unit,
 ) {
+  val colors = MaterialTheme.modawenColors
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -1096,8 +1184,9 @@ private fun BottomSummaryAndFabBar(
     // شريط الملخص السفلي
     Surface(
       shape = RoundedCornerShape(14.dp),
-      color = ModawenFooterSurface,
-      tonalElevation = 2.dp,
+      color = colors.footerSurface,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      tonalElevation = if (colors.isDark) 0.dp else 2.dp,
       modifier = Modifier
         .weight(1f)
         .testTag("totals_footer_bar"),
@@ -1116,13 +1205,13 @@ private fun BottomSummaryAndFabBar(
             text = "$debitLabel: ${formatMoney(totals.totalDebit)}",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = DebitRed,
+            color = colors.debitText,
           )
           Text(
             text = "$creditLabel: ${formatMoney(totals.totalCredit)}",
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.Bold,
-            color = CreditGreen,
+            color = colors.creditText,
           )
         }
         Spacer(modifier = Modifier.height(2.dp))
@@ -1144,8 +1233,8 @@ private fun BottomSummaryAndFabBar(
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
           color = when {
-            totals.netBalance > 0.0 -> CreditGreen
-            totals.netBalance < 0.0 -> DebitRed
+            totals.netBalance > 0.0 -> colors.creditText
+            totals.netBalance < 0.0 -> colors.debitText
             else -> MaterialTheme.colorScheme.onSurface
           },
           maxLines = 1,
@@ -1184,12 +1273,12 @@ private fun EmptyAccountsPlaceholder(
       modifier = Modifier
         .size(76.dp)
         .clip(CircleShape)
-        .background(MaterialTheme.colorScheme.primaryContainer),
+        .background(MaterialTheme.modawenColors.blueContainer),
     ) {
       Icon(
         imageVector = Icons.Default.AccountBalanceWallet,
         contentDescription = null,
-        tint = ModawenBlue,
+        tint = MaterialTheme.modawenColors.accentBlue,
         modifier = Modifier.size(38.dp),
       )
     }
@@ -1198,6 +1287,7 @@ private fun EmptyAccountsPlaceholder(
       text = stringResource(R.string.empty_accounts_message),
       style = MaterialTheme.typography.titleMedium,
       fontWeight = FontWeight.Bold,
+      color = MaterialTheme.colorScheme.onSurface,
     )
     Spacer(modifier = Modifier.height(6.dp))
     Text(
@@ -1208,7 +1298,10 @@ private fun EmptyAccountsPlaceholder(
     Spacer(modifier = Modifier.height(18.dp))
     Button(
       onClick = onAddAccountClick,
-      colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+      colors = ButtonDefaults.buttonColors(
+        containerColor = ModawenBlue,
+        contentColor = Color.White,
+      ),
       modifier = Modifier.testTag("empty_add_account_button"),
     ) {
       Icon(imageVector = Icons.Default.Add, contentDescription = null)

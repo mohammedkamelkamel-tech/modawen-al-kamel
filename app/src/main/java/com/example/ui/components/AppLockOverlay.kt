@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,9 +47,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppSecurityManager
 import com.example.model.AppSettingsEntity
-import com.example.ui.theme.DebitRed
 import com.example.ui.theme.ModawenBlue
-import com.example.ui.theme.ModawenBlueContainer
+import com.example.ui.theme.modawenColors
 
 @Composable
 fun AppLockOverlay(
@@ -57,6 +57,7 @@ fun AppLockOverlay(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val colors = MaterialTheme.modawenColors
   var passwordInput by remember { mutableStateOf("") }
   var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -82,7 +83,8 @@ fun AppLockOverlay(
     Card(
       shape = RoundedCornerShape(22.dp),
       colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-      elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+      border = BorderStroke(1.dp, colors.cardBorder),
+      elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 4.dp),
       modifier = Modifier
         .fillMaxWidth()
         .widthIn(max = 420.dp)
@@ -100,12 +102,12 @@ fun AppLockOverlay(
           modifier = Modifier
             .size(72.dp)
             .clip(CircleShape)
-            .background(ModawenBlueContainer),
+            .background(colors.blueContainer),
         ) {
           Icon(
             imageVector = if (settings.isFingerprintEnabled) Icons.Default.Fingerprint else Icons.Default.Lock,
             contentDescription = null,
-            tint = ModawenBlue,
+            tint = colors.accentBlue,
             modifier = Modifier.size(38.dp),
           )
         }
@@ -114,7 +116,7 @@ fun AppLockOverlay(
           text = stringResource(R.string.app_name),
           style = MaterialTheme.typography.headlineSmall,
           fontWeight = FontWeight.Bold,
-          color = ModawenBlue,
+          color = colors.accentBlue,
         )
         Text(
           text = "التطبيق محمي، يرجى التحقق للمتابعة",
@@ -145,7 +147,10 @@ fun AppLockOverlay(
                 errorText = "كلمة المرور غير صحيحة"
               }
             },
-            colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ModawenBlue,
+              contentColor = Color.White,
+            ),
             modifier = Modifier
               .fillMaxWidth()
               .height(48.dp)
@@ -184,7 +189,7 @@ fun AppLockOverlay(
         errorText?.let { err ->
           Text(
             text = err,
-            color = DebitRed,
+            color = colors.debitText,
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
           )
