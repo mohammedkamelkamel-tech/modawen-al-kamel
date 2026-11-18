@@ -362,36 +362,45 @@ object DatabaseBackupManager {
     val seenNames = mutableSetOf<String>()
 
     if (NetworkConnectivityHelper.isInternetConnected(context)) {
-      val auth = GoogleDriveRestClient.authorize(context, accountEmail)
-      if (auth is DriveAuthResult.Authorized) {
-        val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
+      val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
+      val (_, listOutcome) = GoogleDriveRestClient.executeWithAutoRefresh(
+        context = context,
+        accountEmail = accountEmail,
+      ) { accessToken ->
         val folderRes = GoogleDriveRestClient.ensureAppFolderExists(
-          accessToken = auth.accessToken,
+          accessToken = accessToken,
           folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
           cachedFolderId = cachedFolderId,
         )
-        if (folderRes is DriveOperationResult.Success) {
-          AutoBackupPreferences.saveDriveAppFolder(
-            context = context,
-            folderId = folderRes.data.id,
-            folderName = folderRes.data.name,
-          )
-          val listRes = GoogleDriveRestClient.listBackupsInFolder(
-            accessToken = auth.accessToken,
-            folderId = folderRes.data.id,
-          )
-          if (listRes is DriveOperationResult.Success) {
-            for (remote in listRes.data) {
-              items += CloudBackupFileItem(
-                name = remote.name,
-                driveFileId = remote.id,
-                sizeBytes = remote.sizeBytes,
-                modifiedAt = remote.modifiedTimeMillis,
-                sourceLabel = "سحابة Google Drive • مجلد ${folderRes.data.name}",
-              )
-              seenNames += remote.name
-            }
+        val folderInfo = when (folderRes) {
+          is DriveOperationResult.Success -> {
+            AutoBackupPreferences.saveDriveAppFolder(
+              context = context,
+              folderId = folderRes.data.id,
+              folderName = folderRes.data.name,
+            )
+            folderRes.data
           }
+          is DriveOperationResult.Failure -> return@executeWithAutoRefresh folderRes
+        }
+
+        when (val listRes = GoogleDriveRestClient.listBackupsInFolder(accessToken, folderInfo.id)) {
+          is DriveOperationResult.Success -> DriveOperationResult.Success(folderInfo.name to listRes.data)
+          is DriveOperationResult.Failure -> listRes
+        }
+      }
+
+      if (listOutcome is DriveOperationResult.Success) {
+        val (resolvedFolderName, remoteFiles) = listOutcome.data
+        for (remote in remoteFiles) {
+          items += CloudBackupFileItem(
+            name = remote.name,
+            driveFileId = remote.id,
+            sizeBytes = remote.sizeBytes,
+            modifiedAt = remote.modifiedTimeMillis,
+            sourceLabel = "سحابة Google Drive • مجلد $resolvedFolderName",
+          )
+          seenNames += remote.name
         }
       }
     }

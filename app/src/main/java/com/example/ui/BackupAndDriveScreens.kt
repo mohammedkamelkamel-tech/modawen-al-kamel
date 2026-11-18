@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
@@ -88,6 +89,7 @@ import com.example.data.AutoBackupScheduler
 import com.example.data.BackupFileEntry
 import com.example.data.CloudBackupFileItem
 import com.example.data.DatabaseBackupManager
+import com.example.data.DriveErrorCategory
 import com.example.model.AppSettingsEntity
 import com.example.model.SyncFrequency
 import com.example.ui.theme.CreditGreen
@@ -421,24 +423,44 @@ fun DriveSyncScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
         if (backupPrefsState.isDriveRetryPending || backupPrefsState.lastDriveErrorMessage != null) {
-          DriveOfflineRetryBanner(
+          DriveSyncAlertBanner(
+            category = backupPrefsState.driveErrorCategory,
             errorMessage = backupPrefsState.lastDriveErrorMessage
-              ?: AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR,
+              ?: if (backupPrefsState.driveErrorCategory == DriveErrorCategory.AUTH_REQUIRED) {
+                AutoBackupPreferences.DEFAULT_AUTH_REQUIRED_DRIVE_ERROR
+              } else {
+                AutoBackupPreferences.DEFAULT_OFFLINE_DRIVE_ERROR
+              },
             errorTimestamp = backupPrefsState.lastDriveErrorAt,
+            onAuthorizeNow = {
+              requestNotificationPermissionIfNeeded()
+              viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
+            },
+            onSignInWithGoogle = {
+              requestNotificationPermissionIfNeeded()
+              viewModel.launchGoogleSignInConsent(context)
+            },
             onRetryNow = { viewModel.runBackgroundDriveSyncNow(context) },
             onDismiss = { AutoBackupPreferences.clearDriveOfflineError(context) },
           )
         }
 
+        val isDriveAuthActive = backupPrefsState.isDriveAuthorized &&
+          backupPrefsState.driveErrorCategory != DriveErrorCategory.AUTH_REQUIRED
         // البريد المتصل بجوجل درايف ومجلد التطبيق السحابي
         DriveConnectedAccountCard(
           email = settings.driveAccountEmail,
           onEditClick = { showDriveEmailDialog = true },
           folderReady = backupPrefsState.driveAppFolderId != null,
+          isAuthorized = isDriveAuthActive,
           folderName = backupPrefsState.driveAppFolderName,
           onAuthorizeClick = {
             requestNotificationPermissionIfNeeded()
             viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
+          },
+          onGoogleSignInClick = {
+            requestNotificationPermissionIfNeeded()
+            viewModel.launchGoogleSignInConsent(context)
           },
         )
 
@@ -1082,20 +1104,36 @@ fun DriveSyncScreen(
 }
 
 @Composable
-private fun DriveOfflineRetryBanner(
+private fun DriveSyncAlertBanner(
+  category: DriveErrorCategory,
   errorMessage: String,
   errorTimestamp: Long?,
+  onAuthorizeNow: () -> Unit,
+  onSignInWithGoogle: () -> Unit,
   onRetryNow: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val colors = MaterialTheme.modawenColors
+  val isAuthError = category == DriveErrorCategory.AUTH_REQUIRED
+  val isOffline = category == DriveErrorCategory.NETWORK_OFFLINE
+  val bannerTitle = when {
+    isAuthError -> "يتطلب تفويض صلاحية الوصول إلى Google Drive"
+    isOffline -> "في انتظار اتصال الإنترنت لإعادة الرفع تلقائياً"
+    else -> "تنبيه المزامنة مع Google Drive"
+  }
+  val bannerIcon = when {
+    isAuthError -> Icons.Default.Lock
+    isOffline -> Icons.Default.WifiOff
+    else -> Icons.Default.Warning
+  }
+
   Card(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(containerColor = colors.debitContainer),
     border = BorderStroke(1.dp, colors.debitText.copy(alpha = 0.45f)),
     modifier = Modifier
       .fillMaxWidth()
-      .testTag("drive_offline_retry_banner"),
+      .testTag(if (isAuthError) "drive_auth_required_banner" else "drive_offline_retry_banner"),
   ) {
     Column(
       modifier = Modifier.padding(14.dp),
@@ -1106,12 +1144,12 @@ private fun DriveOfflineRetryBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Icon(
-          imageVector = Icons.Default.Warning,
-          contentDescription = "تنبيه انقطاع الإنترنت",
+          imageVector = bannerIcon,
+          contentDescription = bannerTitle,
           tint = colors.debitText,
         )
         Text(
-          text = "في انتظار اتصال الإنترنت لإعادة الرفع تلقائياً",
+          text = bannerTitle,
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
           color = colors.debitText,
@@ -1124,28 +1162,69 @@ private fun DriveOfflineRetryBanner(
       )
       if (errorTimestamp != null) {
         Text(
-          text = "وقت آخر محاولة فاشلة: ${formatBackupDate(errorTimestamp)}",
+          text = "وقت آخر محاولة: ${formatBackupDate(errorTimestamp)}",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Button(
-          onClick = onRetryNow,
-          colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
-          modifier = Modifier
-            .weight(1f)
-            .testTag("retry_drive_sync_now_button"),
+      if (isAuthError) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(imageVector = Icons.Default.Sync, contentDescription = null)
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("إعادة المحاولة الآن")
+          Button(
+            onClick = onAuthorizeNow,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ModawenBlue,
+              contentColor = Color.White,
+            ),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("reauthorize_drive_now_button"),
+          ) {
+            Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("تفويض الآن")
+          }
+          OutlinedButton(
+            onClick = onSignInWithGoogle,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("signin_drive_fallback_banner_button"),
+          ) {
+            Text("حساب Google")
+          }
         }
-        OutlinedButton(onClick = onDismiss) {
-          Text("إخفاء")
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+        ) {
+          TextButton(onClick = onDismiss) {
+            Text("إخفاء")
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Button(
+            onClick = onRetryNow,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ModawenBlue,
+              contentColor = Color.White,
+            ),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("retry_drive_sync_now_button"),
+          ) {
+            Icon(imageVector = Icons.Default.Sync, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("إعادة المحاولة الآن")
+          }
+          OutlinedButton(onClick = onDismiss) {
+            Text("إخفاء")
+          }
         }
       }
     }

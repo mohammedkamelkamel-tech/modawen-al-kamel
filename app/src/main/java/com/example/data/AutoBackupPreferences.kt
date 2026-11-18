@@ -10,6 +10,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class DriveErrorCategory {
+  NONE,
+  NETWORK_OFFLINE,
+  AUTH_REQUIRED,
+  OTHER,
+}
+
 data class BackupPreferencesState(
   val localFolderUri: String? = null,
   val localFolderLabel: String? = null,
@@ -18,9 +25,11 @@ data class BackupPreferencesState(
   val isDriveRetryPending: Boolean = false,
   val lastDriveErrorMessage: String? = null,
   val lastDriveErrorAt: Long? = null,
+  val driveErrorCategory: DriveErrorCategory = DriveErrorCategory.NONE,
   val driveAppFolderId: String? = null,
   val driveAppFolderName: String = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
   val isDriveAuthorized: Boolean = false,
+  val driveAuthorizedEmail: String? = null,
   val isHourlySyncEnabled: Boolean = true,
   val lastHourlySyncAt: Long? = null,
   val lastSyncStatusMessage: String? = null,
@@ -43,6 +52,7 @@ object AutoBackupPreferences {
   private const val KEY_DRIVE_RETRY_PENDING = "drive_retry_pending"
   private const val KEY_DRIVE_LAST_ERROR = "drive_last_error"
   private const val KEY_DRIVE_LAST_ERROR_AT = "drive_last_error_at"
+  private const val KEY_DRIVE_ERROR_CATEGORY = "drive_error_category"
   private const val KEY_DRIVE_APP_FOLDER_ID = "drive_app_folder_id"
   private const val KEY_DRIVE_APP_FOLDER_NAME = "drive_app_folder_name"
   private const val KEY_DRIVE_AUTHORIZED = "drive_oauth_authorized"
@@ -67,20 +77,35 @@ object AutoBackupPreferences {
     val hourlyAt = prefs.getLong(KEY_LAST_HOURLY_SYNC_AT, 0L).takeIf { it > 0L }
     val syncStatusAt = prefs.getLong(KEY_LAST_SYNC_STATUS_AT, 0L).takeIf { it > 0L }
     val hasSyncStatus = prefs.contains(KEY_LAST_SYNC_STATUS_OK)
+    val rawErrMsg = prefs.getString(KEY_DRIVE_LAST_ERROR, null)?.takeIf { it.isNotBlank() }
+    val retryPending = prefs.getBoolean(KEY_DRIVE_RETRY_PENDING, false)
+    val savedCategory = prefs.getString(KEY_DRIVE_ERROR_CATEGORY, null)
+      ?.let { raw -> runCatching { DriveErrorCategory.valueOf(raw) }.getOrNull() }
+    val effectiveCategory = when {
+      savedCategory != null && savedCategory != DriveErrorCategory.NONE -> savedCategory
+      retryPending -> DriveErrorCategory.NETWORK_OFFLINE
+      rawErrMsg != null -> DriveErrorCategory.OTHER
+      else -> DriveErrorCategory.NONE
+    }
+    val authorizedFlag = prefs.getBoolean(KEY_DRIVE_AUTHORIZED, false) ||
+      (DriveAuthTokenManager.hasPersistentGrant(context) && effectiveCategory != DriveErrorCategory.AUTH_REQUIRED)
+
     return BackupPreferencesState(
       localFolderUri = localUri,
       localFolderLabel = localUri?.let { formatTreeFolderLabel(it) },
       driveFolderUri = driveUri,
       driveFolderLabel = driveUri?.let { formatTreeFolderLabel(it) },
-      isDriveRetryPending = prefs.getBoolean(KEY_DRIVE_RETRY_PENDING, false),
-      lastDriveErrorMessage = prefs.getString(KEY_DRIVE_LAST_ERROR, null)?.takeIf { it.isNotBlank() },
+      isDriveRetryPending = retryPending,
+      lastDriveErrorMessage = rawErrMsg,
       lastDriveErrorAt = errorAt,
+      driveErrorCategory = effectiveCategory,
       driveAppFolderId = prefs.getString(KEY_DRIVE_APP_FOLDER_ID, null)?.takeIf { it.isNotBlank() },
       driveAppFolderName = prefs.getString(
         KEY_DRIVE_APP_FOLDER_NAME,
         GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
       )?.takeIf { it.isNotBlank() } ?: GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
-      isDriveAuthorized = prefs.getBoolean(KEY_DRIVE_AUTHORIZED, false),
+      isDriveAuthorized = authorizedFlag,
+      driveAuthorizedEmail = DriveAuthTokenManager.getAuthorizedEmail(context),
       isHourlySyncEnabled = prefs.getBoolean(KEY_HOURLY_SYNC_ENABLED, true),
       lastHourlySyncAt = hourlyAt,
       lastSyncStatusMessage = prefs.getString(KEY_LAST_SYNC_STATUS_MSG, null)?.takeIf { it.isNotBlank() },
@@ -213,8 +238,28 @@ object AutoBackupPreferences {
     timestamp: Long = System.currentTimeMillis(),
     retryWhenConnected: Boolean = true,
   ) {
+    val category = if (retryWhenConnected) DriveErrorCategory.NETWORK_OFFLINE else DriveErrorCategory.OTHER
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putBoolean(KEY_DRIVE_RETRY_PENDING, retryWhenConnected)
+      putString(KEY_DRIVE_ERROR_CATEGORY, category.name)
+      putString(KEY_DRIVE_LAST_ERROR, errorMessage)
+      putLong(KEY_DRIVE_LAST_ERROR_AT, timestamp)
+      putString(KEY_LAST_SYNC_STATUS_MSG, errorMessage)
+      putBoolean(KEY_LAST_SYNC_STATUS_OK, false)
+      putLong(KEY_LAST_SYNC_STATUS_AT, timestamp)
+    }
+    refreshState(context)
+  }
+
+  fun markDriveAuthRequired(
+    context: Context,
+    errorMessage: String = DEFAULT_AUTH_REQUIRED_DRIVE_ERROR,
+    timestamp: Long = System.currentTimeMillis(),
+  ) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putBoolean(KEY_DRIVE_RETRY_PENDING, false)
+      putBoolean(KEY_DRIVE_AUTHORIZED, false)
+      putString(KEY_DRIVE_ERROR_CATEGORY, DriveErrorCategory.AUTH_REQUIRED.name)
       putString(KEY_DRIVE_LAST_ERROR, errorMessage)
       putLong(KEY_DRIVE_LAST_ERROR_AT, timestamp)
       putString(KEY_LAST_SYNC_STATUS_MSG, errorMessage)
@@ -227,6 +272,7 @@ object AutoBackupPreferences {
   fun clearDriveOfflineError(context: Context) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putBoolean(KEY_DRIVE_RETRY_PENDING, false)
+      putString(KEY_DRIVE_ERROR_CATEGORY, DriveErrorCategory.NONE.name)
       remove(KEY_DRIVE_LAST_ERROR)
       remove(KEY_DRIVE_LAST_ERROR_AT)
     }
@@ -268,4 +314,7 @@ object AutoBackupPreferences {
 
   const val DEFAULT_OFFLINE_DRIVE_ERROR =
     "تعذر رفع النسخة إلى جوجل درايف لعدم توفر الإنترنت. تم حفظ النسخة محلياً وستُعاد المحاولة تلقائياً فور عودة الاتصال."
+
+  const val DEFAULT_AUTH_REQUIRED_DRIVE_ERROR =
+    "يتطلب الرفع المباشر إلى Google Drive منح صلاحية الوصول لحساب Google. اضغط «تفويض Google Drive الآن» لإعادة تفعيل الصلاحية بشكل دائم."
 }

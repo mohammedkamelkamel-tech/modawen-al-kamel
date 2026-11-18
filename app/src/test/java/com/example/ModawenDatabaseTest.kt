@@ -1057,4 +1057,110 @@ class ModawenDatabaseTest {
       invalidFile.delete()
     }
   }
+
+  @Test
+  fun driveAuthTokenPersistence_andErrorCategorySeparation() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.DriveAuthTokenManager.clearAll(context)
+    com.example.data.AutoBackupPreferences.clearDriveOfflineError(context)
+
+    val baseNow = 1_760_000_000_000L
+    // 1. حفظ التوكن بشكل مشفر ودائم في SharedPreferences
+    com.example.data.DriveAuthTokenManager.saveToken(
+      context = context,
+      accessToken = "ya29.test-persistent-drive-token-123",
+      accountEmail = "mohammedkamel.kamel@gmail.com",
+      grantMethod = "AUTHORIZATION_CLIENT",
+      expiresInSeconds = 3_300L,
+      nowMillis = baseNow,
+    )
+
+    assertTrue(com.example.data.DriveAuthTokenManager.hasPersistentGrant(context))
+    assertEquals(
+      "mohammedkamel.kamel@gmail.com",
+      com.example.data.DriveAuthTokenManager.getAuthorizedEmail(context),
+    )
+    assertEquals(
+      "ya29.test-persistent-drive-token-123",
+      com.example.data.DriveAuthTokenManager.getValidCachedToken(
+        context = context,
+        expectedEmail = "MohammedKamel.Kamel@gmail.com",
+        nowMillis = baseNow + 60_000L,
+      ),
+    )
+
+    // 2. تغيير البريد يمنع استخدام توكن حساب آخر، وانتهاء المدة يرفض التوكن المنتهي
+    assertEquals(
+      null,
+      com.example.data.DriveAuthTokenManager.getValidCachedToken(
+        context = context,
+        expectedEmail = "other@gmail.com",
+        nowMillis = baseNow + 60_000L,
+      ),
+    )
+    assertEquals(
+      null,
+      com.example.data.DriveAuthTokenManager.getValidCachedToken(
+        context = context,
+        expectedEmail = "mohammedkamel.kamel@gmail.com",
+        nowMillis = baseNow + 3_300_000L,
+      ),
+    )
+
+    // 3. عند وجود توكن صالح حديث، authorize() يعيد التوكن فوراً دون مطالبة المستخدم بإعادة التفويض
+    com.example.data.DriveAuthTokenManager.saveToken(
+      context = context,
+      accessToken = "ya29.fresh-live-token-xyz",
+      accountEmail = "mohammedkamel.kamel@gmail.com",
+      grantMethod = "GOOGLE_SIGN_IN",
+      expiresInSeconds = 3_600L,
+      nowMillis = System.currentTimeMillis(),
+    )
+    val authRes = com.example.data.GoogleDriveRestClient.authorize(
+      context = context,
+      accountEmail = "mohammedkamel.kamel@gmail.com",
+    )
+    assertTrue(authRes is com.example.data.DriveAuthResult.Authorized)
+    assertEquals(
+      "ya29.fresh-live-token-xyz",
+      (authRes as com.example.data.DriveAuthResult.Authorized).accessToken,
+    )
+
+    // 4. إبطال التوكن المؤقت (عند 401) يزيل التوكن فقط مع الإبقاء على البريد وحالة التفويض الدائمة للتجديد الصامت
+    com.example.data.DriveAuthTokenManager.invalidateAccessToken(context)
+    assertEquals(
+      null,
+      com.example.data.DriveAuthTokenManager.getValidCachedToken(context),
+    )
+    assertTrue(com.example.data.DriveAuthTokenManager.hasPersistentGrant(context))
+    assertEquals(
+      "mohammedkamel.kamel@gmail.com",
+      com.example.data.DriveAuthTokenManager.getAuthorizedEmail(context),
+    )
+
+    // 5. التفريق الواضح بين خطأ التفويض (AUTH_REQUIRED) وخطأ انقطاع الإنترنت (NETWORK_OFFLINE)
+    com.example.data.AutoBackupPreferences.markDriveAuthRequired(
+      context = context,
+      errorMessage = "يتطلب تفويض Google Drive",
+      timestamp = 500_000L,
+    )
+    val authErrorState = com.example.data.AutoBackupPreferences.getState(context)
+    assertEquals(com.example.data.DriveErrorCategory.AUTH_REQUIRED, authErrorState.driveErrorCategory)
+    assertEquals(false, authErrorState.isDriveRetryPending)
+    assertEquals(false, authErrorState.isDriveAuthorized)
+    assertEquals("يتطلب تفويض Google Drive", authErrorState.lastDriveErrorMessage)
+
+    com.example.data.AutoBackupPreferences.markDriveOfflineRetryPending(
+      context = context,
+      errorMessage = "لا يوجد اتصال بالإنترنت",
+      timestamp = 600_000L,
+      retryWhenConnected = true,
+    )
+    val networkErrorState = com.example.data.AutoBackupPreferences.getState(context)
+    assertEquals(com.example.data.DriveErrorCategory.NETWORK_OFFLINE, networkErrorState.driveErrorCategory)
+    assertTrue(networkErrorState.isDriveRetryPending)
+
+    com.example.data.DriveAuthTokenManager.clearAll(context)
+    com.example.data.AutoBackupPreferences.clearDriveOfflineError(context)
+  }
 }

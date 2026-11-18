@@ -185,24 +185,33 @@ object BackupExecutionCoordinator {
           }
 
           if (!driveMirroredToSafFolder) {
-            AutoBackupPreferences.markDriveOfflineRetryPending(
-              context = context,
-              errorMessage = uploadOutcome.reasonAr,
-              timestamp = now,
-              retryWhenConnected = uploadOutcome.isNetworkError,
-            )
-            if (uploadOutcome.isNetworkError) {
-              AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
+            if (uploadOutcome.isAuthError) {
+              AutoBackupPreferences.markDriveAuthRequired(
+                context = context,
+                errorMessage = uploadOutcome.reasonAr,
+                timestamp = now,
+              )
+              AutoBackupScheduler.cancelPendingDriveRetry(context)
+            } else {
+              AutoBackupPreferences.markDriveOfflineRetryPending(
+                context = context,
+                errorMessage = uploadOutcome.reasonAr,
+                timestamp = now,
+                retryWhenConnected = uploadOutcome.isNetworkError,
+              )
+              if (uploadOutcome.isNetworkError) {
+                AutoBackupScheduler.enqueueDriveRetryWhenConnected(context)
+              }
             }
             if (updated != settings) {
               app.settingsRepository.saveAppSettings(updated)
             }
             postDriveErrorNotification(
               context = context,
-              title = if (isHourlySync) {
-                "مدونة الكامل • فشلت المزامنة الساعية مع Google Drive"
-              } else {
-                "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
+              title = when {
+                uploadOutcome.isAuthError -> "مدونة الكامل • يتطلب تفويض Google Drive"
+                isHourlySync -> "مدونة الكامل • فشلت المزامنة الساعية مع Google Drive"
+                else -> "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
               },
               reason = uploadOutcome.reasonAr,
             )
@@ -311,79 +320,77 @@ object BackupExecutionCoordinator {
     settings: AppSettingsEntity,
     snapshot: BackupFileEntry,
   ): DirectUploadOutcome {
-    val authResult = GoogleDriveRestClient.authorize(
-      context = context,
-      accountEmail = settings.driveAccountEmail.takeIf { it.isNotBlank() },
-    )
-    val accessToken = when (authResult) {
-      is DriveAuthResult.Authorized -> authResult.accessToken
-      is DriveAuthResult.NeedsUserConsent -> {
-        AutoBackupPreferences.setDriveAuthorized(context, false)
-        return DirectUploadOutcome.Failure(
-          reasonAr = "يتطلب الرفع المباشر إلى Google Drive تفويض الصلاحية: افتح شاشة «حفظ البيانات على جوجل درايف» واضغط «ربط وتفويض Google Drive».",
-          isAuthError = true,
-        )
-      }
-      is DriveAuthResult.Failed -> {
-        if (!authResult.isRecoverableOffline) {
-          AutoBackupPreferences.setDriveAuthorized(context, false)
-        }
-        return DirectUploadOutcome.Failure(
-          reasonAr = authResult.reasonAr,
-          isAuthError = !authResult.isRecoverableOffline,
-          isNetworkError = authResult.isRecoverableOffline,
-        )
-      }
-    }
-
+    val accountEmail = settings.driveAccountEmail.takeIf { it.isNotBlank() }
     val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
-    val folderResult = GoogleDriveRestClient.ensureAppFolderExists(
-      accessToken = accessToken,
-      folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
-      cachedFolderId = cachedFolderId,
-    )
-    val folderInfo = when (folderResult) {
-      is DriveOperationResult.Success -> {
-        AutoBackupPreferences.saveDriveAppFolder(
-          context = context,
-          folderId = folderResult.data.id,
-          folderName = folderResult.data.name,
-        )
-        folderResult.data
-      }
-      is DriveOperationResult.Failure -> {
-        if (folderResult.isAuthError) {
-          AutoBackupPreferences.setDriveAuthorized(context, false)
+
+    val (authOutcome, opOutcome) = GoogleDriveRestClient.executeWithAutoRefresh(
+      context = context,
+      accountEmail = accountEmail,
+    ) { accessToken ->
+      val folderResult = GoogleDriveRestClient.ensureAppFolderExists(
+        accessToken = accessToken,
+        folderName = GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME,
+        cachedFolderId = cachedFolderId,
+      )
+      val folderInfo = when (folderResult) {
+        is DriveOperationResult.Success -> {
+          AutoBackupPreferences.saveDriveAppFolder(
+            context = context,
+            folderId = folderResult.data.id,
+            folderName = folderResult.data.name,
+          )
+          folderResult.data
         }
-        return DirectUploadOutcome.Failure(
-          reasonAr = folderResult.reasonAr,
-          isAuthError = folderResult.isAuthError,
-          isNetworkError = folderResult.isNetworkError,
-        )
+        is DriveOperationResult.Failure -> return@executeWithAutoRefresh folderResult
+      }
+
+      GoogleDriveRestClient.uploadBackupFile(
+        accessToken = accessToken,
+        folderId = folderInfo.id,
+        folderName = folderInfo.name,
+        sourceFile = snapshot.file,
+      )
+    }
+
+    if (authOutcome !is DriveAuthResult.Authorized) {
+      return when (authOutcome) {
+        is DriveAuthResult.NeedsUserConsent -> {
+          AutoBackupPreferences.setDriveAuthorized(context, false)
+          DirectUploadOutcome.Failure(
+            reasonAr = AutoBackupPreferences.DEFAULT_AUTH_REQUIRED_DRIVE_ERROR,
+            isAuthError = true,
+          )
+        }
+        is DriveAuthResult.Failed -> {
+          if (!authOutcome.isRecoverableOffline) {
+            AutoBackupPreferences.setDriveAuthorized(context, false)
+          }
+          DirectUploadOutcome.Failure(
+            reasonAr = authOutcome.reasonAr,
+            isAuthError = !authOutcome.isRecoverableOffline,
+            isNetworkError = authOutcome.isRecoverableOffline,
+          )
+        }
+        is DriveAuthResult.Authorized -> DirectUploadOutcome.Failure("خطأ غير متوقع في التفويض")
       }
     }
 
-    val uploadResult = GoogleDriveRestClient.uploadBackupFile(
-      accessToken = accessToken,
-      folderId = folderInfo.id,
-      folderName = folderInfo.name,
-      sourceFile = snapshot.file,
-    )
-    return when (uploadResult) {
+    return when (opOutcome) {
       is DriveOperationResult.Success -> DirectUploadOutcome.Success(
-        folderId = uploadResult.data.folderId,
-        folderName = uploadResult.data.folderName,
+        folderId = opOutcome.data.folderId,
+        folderName = opOutcome.data.folderName,
       )
       is DriveOperationResult.Failure -> {
-        if (uploadResult.isAuthError) {
+        if (opOutcome.isAuthError) {
           AutoBackupPreferences.setDriveAuthorized(context, false)
         }
         DirectUploadOutcome.Failure(
-          reasonAr = uploadResult.reasonAr,
-          isAuthError = uploadResult.isAuthError,
-          isNetworkError = uploadResult.isNetworkError,
+          reasonAr = opOutcome.reasonAr,
+          isAuthError = opOutcome.isAuthError,
+          isNetworkError = opOutcome.isNetworkError,
         )
       }
+      null -> DirectUploadOutcome.Failure("تعذر تنفيذ الرفع إلى Google Drive")
     }
   }
 

@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
@@ -67,8 +68,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AppSecurityManager
+import com.example.data.AutoBackupPreferences
+import com.example.data.DriveErrorCategory
 import com.example.model.AppSettingsEntity
 import com.example.model.CurrencyWithCount
 import com.example.model.TransactionType
@@ -92,6 +96,7 @@ fun GeneralSettingsScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
+  val backupPrefsState by remember { AutoBackupPreferences.stateFlow(context) }.collectAsStateWithLifecycle()
 
   var showDriveEmailDialog by remember { mutableStateOf(false) }
   var showPasswordDialog by remember { mutableStateOf(false) }
@@ -121,6 +126,10 @@ fun GeneralSettingsScreen(
         // بطاقة الحساب المتصل بجوجل درايف
         DriveConnectedAccountCard(
           email = settings.driveAccountEmail,
+          folderReady = backupPrefsState.driveAppFolderId != null,
+          isAuthorized = backupPrefsState.isDriveAuthorized &&
+            backupPrefsState.driveErrorCategory != DriveErrorCategory.AUTH_REQUIRED,
+          folderName = backupPrefsState.driveAppFolderName,
           onEditClick = { showDriveEmailDialog = true },
         )
 
@@ -461,8 +470,10 @@ fun DriveConnectedAccountCard(
   onEditClick: () -> Unit,
   modifier: Modifier = Modifier,
   folderReady: Boolean = false,
+  isAuthorized: Boolean = false,
   folderName: String = "Modawen Al-Kamel",
   onAuthorizeClick: (() -> Unit)? = null,
+  onGoogleSignInClick: (() -> Unit)? = null,
 ) {
   val colors = MaterialTheme.modawenColors
   Card(
@@ -512,14 +523,19 @@ fun DriveConnectedAccountCard(
             color = colors.driveBannerSubtitle,
           )
           Text(
-            text = if (folderReady) {
-              "مجلد السحابة: $folderName (جاهز ومفعّل)"
-            } else {
-              "مجلد السحابة التلقائي: $folderName"
+            text = when {
+              isAuthorized && folderReady ->
+                "التفويض محفوظ ومفعّل • مجلد السحابة: $folderName"
+              isAuthorized ->
+                "التفويض مفعّل • مجلد السحابة التلقائي: $folderName"
+              email.isNotBlank() ->
+                "يتطلب منح/تأكيد تفويض Google Drive • مجلد: $folderName"
+              else ->
+                "مجلد السحابة التلقائي: $folderName"
             },
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            color = colors.driveBannerSubtitle,
+            color = if (isAuthorized) colors.creditText else colors.driveBannerSubtitle,
           )
         }
         IconButton(
@@ -537,7 +553,7 @@ fun DriveConnectedAccountCard(
         Button(
           onClick = onAuthorizeClick,
           colors = ButtonDefaults.buttonColors(
-            containerColor = if (folderReady) CreditGreen else ModawenBlue,
+            containerColor = if (isAuthorized && folderReady) CreditGreen else ModawenBlue,
             contentColor = Color.White,
           ),
           modifier = Modifier
@@ -546,13 +562,26 @@ fun DriveConnectedAccountCard(
             .testTag("authorize_drive_folder_button"),
         ) {
           Text(
-            text = if (folderReady) {
-              "تم التفويض • التحقق من مجلد «$folderName»"
-            } else {
-              "ربط وتفويض Google Drive وإنشاء مجلد التطبيق"
+            text = when {
+              isAuthorized && folderReady -> "التفويض مفعّل • التحقق من مجلد «$folderName»"
+              isAuthorized -> "تهيئة مجلد «$folderName» على Google Drive"
+              else -> "ربط وتفويض Google Drive وإنشاء مجلد التطبيق"
             },
             fontWeight = FontWeight.Bold,
           )
+        }
+      }
+      if (onGoogleSignInClick != null && !isAuthorized) {
+        OutlinedButton(
+          onClick = onGoogleSignInClick,
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .testTag("google_signin_fallback_button"),
+        ) {
+          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("تفويض الحساب عبر Google Sign-In", fontWeight = FontWeight.SemiBold)
         }
       }
     }

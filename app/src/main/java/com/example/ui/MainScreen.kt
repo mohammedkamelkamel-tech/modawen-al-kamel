@@ -147,10 +147,18 @@ fun MainScreen(
   var launchLockChecked by rememberSaveable { mutableStateOf(false) }
 
   val pendingDriveConsent by viewModel.pendingDriveConsent.collectAsStateWithLifecycle()
+  val pendingDriveSignInIntent by viewModel.pendingDriveSignInIntent.collectAsStateWithLifecycle()
+
   val driveConsentLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartIntentSenderForResult(),
   ) { result ->
     viewModel.onDriveConsentResult(context, result.resultCode, result.data)
+  }
+
+  val driveSignInLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) { result ->
+    viewModel.onGoogleSignInConsentResult(context, result.resultCode, result.data)
   }
 
   LaunchedEffect(pendingDriveConsent) {
@@ -159,6 +167,15 @@ fun MainScreen(
       driveConsentLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
     }.onFailure {
       viewModel.clearPendingDriveConsent()
+    }
+  }
+
+  LaunchedEffect(pendingDriveSignInIntent) {
+    val signInIntent = pendingDriveSignInIntent ?: return@LaunchedEffect
+    runCatching {
+      driveSignInLauncher.launch(signInIntent)
+    }.onFailure {
+      viewModel.clearPendingDriveSignInIntent()
     }
   }
 
