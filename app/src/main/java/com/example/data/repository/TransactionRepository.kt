@@ -132,6 +132,52 @@ class TransactionRepository(
     accountDao.touchAccount(transaction.accountId)
   }
 
+  suspend fun transferBetweenAccounts(
+    fromAccountId: Long,
+    fromAccountName: String,
+    toAccountId: Long,
+    toAccountName: String,
+    currencyId: Long,
+    amount: Double,
+    details: String,
+    timestamp: Long = System.currentTimeMillis(),
+  ): Boolean {
+    if (fromAccountId == toAccountId || amount <= 0.0) return false
+    val cleanNote = details.trim()
+    val fromDetails = if (cleanNote.isNotEmpty()) {
+      "تحويل إلى $toAccountName — $cleanNote"
+    } else {
+      "تحويل إلى $toAccountName"
+    }
+    val toDetails = if (cleanNote.isNotEmpty()) {
+      "تحويل من $fromAccountName — $cleanNote"
+    } else {
+      "تحويل من $fromAccountName"
+    }
+
+    val debitTx = TransactionEntity(
+      accountId = fromAccountId,
+      currencyId = currencyId,
+      amount = amount,
+      type = TransactionType.DEBIT,
+      timestamp = timestamp,
+      details = fromDetails,
+    )
+    val creditTx = TransactionEntity(
+      accountId = toAccountId,
+      currencyId = currencyId,
+      amount = amount,
+      type = TransactionType.CREDIT,
+      timestamp = timestamp,
+      details = toDetails,
+    )
+    transactionDao.insertTransactions(listOf(debitTx, creditTx))
+    val now = System.currentTimeMillis()
+    accountDao.touchAccount(fromAccountId, now)
+    accountDao.touchAccount(toAccountId, now)
+    return true
+  }
+
   suspend fun archiveTransactionsBefore(cutoffTimestamp: Long): Int {
     return transactionDao.archiveTransactionsBefore(cutoffTimestamp)
   }

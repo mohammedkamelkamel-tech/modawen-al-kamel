@@ -20,11 +20,116 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
+enum class AccountDetailLevel {
+  BALANCE_ONLY,
+  DETAILED,
+  GLOBAL_DEFAULT,
+  DISABLED,
+}
+
+enum class PreferredSendApp {
+  SMS,
+  WHATSAPP,
+  CHOOSE_ON_SEND,
+}
+
+data class AccountAutoMessageConfig(
+  val detailLevel: AccountDetailLevel = AccountDetailLevel.GLOBAL_DEFAULT,
+  val preferredApp: PreferredSendApp = PreferredSendApp.CHOOSE_ON_SEND,
+  val applyOnSendButtonTap: Boolean = false,
+)
+
+sealed interface ManualSendResolution {
+  data class SendDirect(val channel: AutoMessageChannel) : ManualSendResolution
+  data class PromptUser(val includeDetails: Boolean) : ManualSendResolution
+  data object Disabled : ManualSendResolution
+}
+
 /**
  * منسق ومُرسل رسائل الإشعارات عبر الواتساب والرسائل النصية SMS
  * باستخدام نصوص الإشعارات الافتراضية المخصصة في AppSettingsEntity.
  */
 object MessageDispatcher {
+
+  fun encodeConfigToTemplate(config: AccountAutoMessageConfig): String {
+    return "DETAIL:${config.detailLevel.name}|APP:${config.preferredApp.name}"
+  }
+
+  fun toAccountMode(detailLevel: AccountDetailLevel): AutoMessageAccountMode {
+    return when (detailLevel) {
+      AccountDetailLevel.DISABLED -> AutoMessageAccountMode.ALWAYS_DISABLED
+      AccountDetailLevel.GLOBAL_DEFAULT -> AutoMessageAccountMode.GLOBAL_DEFAULT
+      AccountDetailLevel.BALANCE_ONLY,
+      AccountDetailLevel.DETAILED -> AutoMessageAccountMode.ALWAYS_ENABLED
+    }
+  }
+
+  fun toRuleChannel(
+    config: AccountAutoMessageConfig,
+    globalRule: AutoMessageRuleEntity?,
+  ): AutoMessageChannel {
+    val includeDetails = when (config.detailLevel) {
+      AccountDetailLevel.BALANCE_ONLY -> false
+      AccountDetailLevel.DETAILED -> true
+      AccountDetailLevel.DISABLED -> return AutoMessageChannel.NONE
+      AccountDetailLevel.GLOBAL_DEFAULT -> {
+        globalRule?.channel != AutoMessageChannel.SMS_BALANCE &&
+          globalRule?.channel != AutoMessageChannel.WHATSAPP_BALANCE
+      }
+    }
+    return when (config.preferredApp) {
+      PreferredSendApp.SMS -> {
+        if (includeDetails) AutoMessageChannel.SMS_WITH_DETAILS else AutoMessageChannel.SMS_BALANCE
+      }
+      PreferredSendApp.WHATSAPP -> {
+        if (includeDetails) AutoMessageChannel.WHATSAPP_WITH_DETAILS else AutoMessageChannel.WHATSAPP_BALANCE
+      }
+      PreferredSendApp.CHOOSE_ON_SEND -> {
+        val globalIsSms = globalRule?.channel == AutoMessageChannel.SMS_BALANCE ||
+          globalRule?.channel == AutoMessageChannel.SMS_WITH_DETAILS
+        if (globalIsSms) {
+          if (includeDetails) AutoMessageChannel.SMS_WITH_DETAILS else AutoMessageChannel.SMS_BALANCE
+        } else {
+          if (includeDetails) AutoMessageChannel.WHATSAPP_WITH_DETAILS else AutoMessageChannel.WHATSAPP_BALANCE
+        }
+      }
+    }
+  }
+
+  fun decodeAccountAutoMessageConfig(
+    accountMode: AutoMessageAccountMode,
+    accountRule: AutoMessageRuleEntity?,
+  ): AccountAutoMessageConfig {
+    val raw = accountRule?.customTemplate.orEmpty()
+    val detailFromTemplate = Regex("DETAIL:([A-Z_]+)").find(raw)?.groupValues?.getOrNull(1)
+      ?.let { name -> runCatching { AccountDetailLevel.valueOf(name) }.getOrNull() }
+    val appFromTemplate = Regex("APP:([A-Z_]+)").find(raw)?.groupValues?.getOrNull(1)
+      ?.let { name -> runCatching { PreferredSendApp.valueOf(name) }.getOrNull() }
+
+    val detailLevel = detailFromTemplate ?: when (accountMode) {
+      AutoMessageAccountMode.ALWAYS_DISABLED -> AccountDetailLevel.DISABLED
+      AutoMessageAccountMode.GLOBAL_DEFAULT -> AccountDetailLevel.GLOBAL_DEFAULT
+      AutoMessageAccountMode.ALWAYS_ENABLED -> when (accountRule?.channel) {
+        AutoMessageChannel.SMS_BALANCE,
+        AutoMessageChannel.WHATSAPP_BALANCE -> AccountDetailLevel.BALANCE_ONLY
+        else -> AccountDetailLevel.DETAILED
+      }
+    }
+
+    val preferredApp = appFromTemplate ?: when (accountRule?.channel) {
+      AutoMessageChannel.SMS_BALANCE,
+      AutoMessageChannel.SMS_WITH_DETAILS -> PreferredSendApp.SMS
+      AutoMessageChannel.WHATSAPP_BALANCE,
+      AutoMessageChannel.WHATSAPP_WITH_DETAILS -> PreferredSendApp.WHATSAPP
+      else -> PreferredSendApp.CHOOSE_ON_SEND
+    }
+
+    return AccountAutoMessageConfig(
+      detailLevel = detailLevel,
+      preferredApp = preferredApp,
+      applyOnSendButtonTap = accountRule?.sendOnButtonTap ?: false,
+    )
+  }
 
   fun resolveAutoDispatchChannel(
     accountMode: AutoMessageAccountMode,
@@ -42,6 +147,73 @@ object MessageDispatcher {
         }
       }
       else -> rule.channel
+    }
+  }
+
+  fun resolveAutoDispatchChannel(
+    accountMode: AutoMessageAccountMode,
+    accountRule: AutoMessageRuleEntity?,
+    globalRule: AutoMessageRuleEntity?,
+  ): AutoMessageChannel? {
+    if (accountRule == null) {
+      return resolveAutoDispatchChannel(accountMode, globalRule)
+    }
+    val config = decodeAccountAutoMessageConfig(accountMode, accountRule)
+    if (config.detailLevel == AccountDetailLevel.DISABLED) return null
+
+    if (config.detailLevel == AccountDetailLevel.GLOBAL_DEFAULT) {
+      val rule = globalRule ?: AutoMessageRuleEntity()
+      if (!rule.isEnabled || rule.channel == AutoMessageChannel.NONE) return null
+      val includeDetails = rule.channel == AutoMessageChannel.SMS_WITH_DETAILS ||
+        rule.channel == AutoMessageChannel.WHATSAPP_WITH_DETAILS
+      return when (config.preferredApp) {
+        PreferredSendApp.SMS -> {
+          if (includeDetails) AutoMessageChannel.SMS_WITH_DETAILS else AutoMessageChannel.SMS_BALANCE
+        }
+        PreferredSendApp.WHATSAPP -> {
+          if (includeDetails) AutoMessageChannel.WHATSAPP_WITH_DETAILS else AutoMessageChannel.WHATSAPP_BALANCE
+        }
+        PreferredSendApp.CHOOSE_ON_SEND -> rule.channel
+      }
+    }
+
+    return toRuleChannel(config, globalRule)
+  }
+
+  fun resolveManualSendAction(
+    accountMode: AutoMessageAccountMode,
+    accountRule: AutoMessageRuleEntity?,
+    globalRule: AutoMessageRuleEntity?,
+  ): ManualSendResolution {
+    val config = decodeAccountAutoMessageConfig(accountMode, accountRule)
+    if (!config.applyOnSendButtonTap) {
+      val fallbackChannel = globalRule?.channel?.takeIf { it != AutoMessageChannel.NONE }
+        ?: AutoMessageChannel.WHATSAPP_WITH_DETAILS
+      return ManualSendResolution.SendDirect(fallbackChannel)
+    }
+
+    if (config.detailLevel == AccountDetailLevel.DISABLED) {
+      return ManualSendResolution.Disabled
+    }
+
+    val includeDetails = when (config.detailLevel) {
+      AccountDetailLevel.BALANCE_ONLY -> false
+      AccountDetailLevel.DETAILED -> true
+      AccountDetailLevel.GLOBAL_DEFAULT -> {
+        globalRule?.channel != AutoMessageChannel.SMS_BALANCE &&
+          globalRule?.channel != AutoMessageChannel.WHATSAPP_BALANCE
+      }
+      AccountDetailLevel.DISABLED -> false
+    }
+
+    return when (config.preferredApp) {
+      PreferredSendApp.SMS -> ManualSendResolution.SendDirect(
+        if (includeDetails) AutoMessageChannel.SMS_WITH_DETAILS else AutoMessageChannel.SMS_BALANCE
+      )
+      PreferredSendApp.WHATSAPP -> ManualSendResolution.SendDirect(
+        if (includeDetails) AutoMessageChannel.WHATSAPP_WITH_DETAILS else AutoMessageChannel.WHATSAPP_BALANCE
+      )
+      PreferredSendApp.CHOOSE_ON_SEND -> ManualSendResolution.PromptUser(includeDetails = includeDetails)
     }
   }
 

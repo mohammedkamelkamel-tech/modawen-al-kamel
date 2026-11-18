@@ -70,6 +70,10 @@ class AccountRepository(private val accountDao: AccountDao) {
     accountDao.updateAccountAutoMessageMode(accountId = accountId, mode = mode)
   }
 
+  suspend fun updateAccountReminder(accountId: Long, reminderTimestamp: Long?) {
+    accountDao.updateAccountReminder(accountId = accountId, reminderTimestamp = reminderTimestamp)
+  }
+
   suspend fun getAllAccountsList(): List<AccountEntity> {
     return accountDao.getAllAccountsList()
   }

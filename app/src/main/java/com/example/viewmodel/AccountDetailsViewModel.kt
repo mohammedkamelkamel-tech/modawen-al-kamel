@@ -4,11 +4,15 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AccountAutoMessageConfig
+import com.example.data.AccountDetailLevel
 import com.example.data.AppSecurityManager
+import com.example.data.ManualSendResolution
 import com.example.data.MessageDispatcher
 import com.example.data.ReportExportFormat
 import com.example.data.ReportExporter
 import com.example.data.ReportRequest
+import com.example.data.ReportType
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CurrencyRepository
 import com.example.data.repository.SettingsRepository
@@ -23,6 +27,7 @@ import com.example.model.CurrencyEntity
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
 import com.example.model.TransactionWithBalance
+import com.example.model.WhatsAppPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -46,10 +51,13 @@ data class AccountDetailsUiData(
   val currencies: List<CurrencyEntity>,
   val appSettings: AppSettingsEntity,
   val globalAutoRule: AutoMessageRuleEntity? = null,
+  val accountAutoRule: AutoMessageRuleEntity? = null,
+  val allAccounts: List<AccountSummary> = emptyList(),
   val selectedCurrencyId: Long?,
   val searchQuery: String,
   val showTimeInRows: Boolean,
   val sortDescending: Boolean,
+  val dateFilterRange: Pair<Long, Long>? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -80,6 +88,14 @@ class AccountDetailsViewModel(
     DetailsFilters(curId, query, showTime, sortDesc, dateRange)
   }
 
+  private val settingsBundleFlow = combine(
+    settingsRepository.appSettings,
+    settingsRepository.globalAutoMessageRule,
+    settingsRepository.getAutoMessageRuleForAccount(accountId),
+  ) { settings, globalRule, accountRule ->
+    SettingsBundle(settings, globalRule, accountRule)
+  }
+
   private val summaryFlow: Flow<AccountSummary?> = _selectedCurrencyId.flatMapLatest { curId ->
     accountRepository.getAccountSummaryById(accountId = accountId, currencyId = curId)
   }
@@ -97,8 +113,8 @@ class AccountDetailsViewModel(
     summaryFlow,
     transactionsFlow,
     currencyRepository.allCurrencies,
-    settingsRepository.appSettings,
-    settingsRepository.globalAutoMessageRule,
+    settingsBundleFlow,
+    accountRepository.getAccountSummaries(null, null, ""),
     filterFlow,
   ) { args ->
     val entity = args[0] as AccountEntity?
@@ -107,8 +123,9 @@ class AccountDetailsViewModel(
     val allTransactions = args[2] as List<TransactionWithBalance>
     @Suppress("UNCHECKED_CAST")
     val currencies = args[3] as List<CurrencyEntity>
-    val settings = args[4] as AppSettingsEntity
-    val globalRule = args[5] as AutoMessageRuleEntity?
+    val settingsBundle = args[4] as SettingsBundle
+    @Suppress("UNCHECKED_CAST")
+    val allAccounts = args[5] as List<AccountSummary>
     val filters = args[6] as DetailsFilters
 
     if (entity == null || summary == null) {
@@ -133,12 +150,15 @@ class AccountDetailsViewModel(
       accountSummary = summary,
       transactions = filteredTx,
       currencies = currencies,
-      appSettings = settings,
-      globalAutoRule = globalRule,
+      appSettings = settingsBundle.appSettings,
+      globalAutoRule = settingsBundle.globalRule,
+      accountAutoRule = settingsBundle.accountRule,
+      allAccounts = allAccounts,
       selectedCurrencyId = filters.currencyId,
       searchQuery = filters.searchQuery,
-      showTimeInRows = filters.showTime ?: settings.showTimeInTransactions,
+      showTimeInRows = filters.showTime ?: settingsBundle.appSettings.showTimeInTransactions,
       sortDescending = filters.sortDescending,
+      dateFilterRange = filters.dateRange,
     )
   }
     .map { data ->
@@ -169,11 +189,22 @@ class AccountDetailsViewModel(
     _sortDescending.value = !_sortDescending.value
   }
 
+  fun setDisplayOptions(showTime: Boolean, sortDescending: Boolean) {
+    _showTimeOverride.value = showTime
+    _sortDescending.value = sortDescending
+    _statusMessage.value = "تم تحديث طريقة عرض العمليات"
+  }
+
   fun setDateFilter(startMillis: Long?, endMillis: Long?) {
     _dateFilterRange.value = if (startMillis != null && endMillis != null) {
       startMillis to endMillis
     } else {
       null
+    }
+    _statusMessage.value = if (_dateFilterRange.value != null) {
+      "تم تطبيق فلتر البحث بالتاريخ"
+    } else {
+      "تم عرض جميع التواريخ"
     }
   }
 
@@ -210,10 +241,16 @@ class AccountDetailsViewModel(
       if (context != null && sendAutoNotification) {
         val accountEntity = snapshot?.accountEntity
           ?: accountRepository.getAccountById(accountId).first()
+        val accountRule = snapshot?.accountAutoRule
+          ?: settingsRepository.getAutoMessageRuleForAccount(accountId).first()
         val globalRule = snapshot?.globalAutoRule
           ?: settingsRepository.globalAutoMessageRule.first()
         val channel = accountEntity?.let {
-          MessageDispatcher.resolveAutoDispatchChannel(it.autoMessageMode, globalRule)
+          MessageDispatcher.resolveAutoDispatchChannel(
+            accountMode = it.autoMessageMode,
+            accountRule = accountRule,
+            globalRule = globalRule,
+          )
         }
         if (channel != null) {
           val freshSummary = withContext(Dispatchers.IO) {
@@ -317,6 +354,97 @@ class AccountDetailsViewModel(
     }
   }
 
+  fun saveAccountAutoMessageConfig(config: AccountAutoMessageConfig) {
+    val data = (uiState.value as? UiState.Success)?.data
+    viewModelScope.launch {
+      val settings = data?.appSettings ?: settingsRepository.appSettings.first()
+      val globalRule = data?.globalAutoRule ?: settingsRepository.globalAutoMessageRule.first()
+      val existingRule = data?.accountAutoRule ?: settingsRepository.getAutoMessageRuleForAccount(accountId).first()
+      val mode = MessageDispatcher.toAccountMode(config.detailLevel)
+
+      withContext(Dispatchers.IO) {
+        accountRepository.updateAccountAutoMessageMode(accountId = accountId, mode = mode)
+        settingsRepository.saveAutoMessageRule(
+          AutoMessageRuleEntity(
+            id = existingRule?.id ?: 0L,
+            accountId = accountId,
+            channel = MessageDispatcher.toRuleChannel(config, globalRule),
+            whatsappPreference = existingRule?.whatsappPreference ?: settings.whatsappPreference,
+            sendOnButtonTap = config.applyOnSendButtonTap,
+            isEnabled = config.detailLevel != AccountDetailLevel.DISABLED,
+            reminderIntervalDays = existingRule?.reminderIntervalDays ?: 0,
+            nextReminderAt = existingRule?.nextReminderAt,
+            customTemplate = MessageDispatcher.encodeConfigToTemplate(config),
+          )
+        )
+      }
+      _statusMessage.value = "تم حفظ إعدادات الرسائل التلقائية على مستوى الحساب"
+    }
+  }
+
+  fun saveWhatsAppPreference(preference: WhatsAppPreference) {
+    val data = (uiState.value as? UiState.Success)?.data
+    viewModelScope.launch {
+      val settings = data?.appSettings ?: settingsRepository.appSettings.first()
+      val existingAccountRule = data?.accountAutoRule ?: settingsRepository.getAutoMessageRuleForAccount(accountId).first()
+      withContext(Dispatchers.IO) {
+        settingsRepository.saveAppSettings(settings.copy(whatsappPreference = preference))
+        if (existingAccountRule != null) {
+          settingsRepository.saveAutoMessageRule(
+            existingAccountRule.copy(whatsappPreference = preference)
+          )
+        }
+      }
+      _statusMessage.value = if (preference == WhatsAppPreference.BUSINESS) {
+        "تم تعيين واتساب للأعمال كنسخة افتراضية للإرسال"
+      } else {
+        "تم تعيين واتساب العادي كنسخة افتراضية للإرسال"
+      }
+    }
+  }
+
+  fun saveAccountReminder(timestampMillis: Long?) {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        accountRepository.updateAccountReminder(accountId = accountId, reminderTimestamp = timestampMillis)
+      }
+      _statusMessage.value = if (timestampMillis != null) {
+        "تم حفظ تذكير الحساب بنجاح"
+      } else {
+        "تم مسح تذكير الحساب"
+      }
+    }
+  }
+
+  fun transferAmount(
+    targetAccountId: Long,
+    targetAccountName: String,
+    currencyId: Long,
+    amount: Double,
+    details: String,
+  ) {
+    val data = (uiState.value as? UiState.Success)?.data ?: return
+    if (amount <= 0.0 || targetAccountId == accountId) return
+    viewModelScope.launch {
+      val success = withContext(Dispatchers.IO) {
+        transactionRepository.transferBetweenAccounts(
+          fromAccountId = accountId,
+          fromAccountName = data.accountSummary.name,
+          toAccountId = targetAccountId,
+          toAccountName = targetAccountName,
+          currencyId = currencyId,
+          amount = amount,
+          details = details,
+        )
+      }
+      _statusMessage.value = if (success) {
+        "تم تحويل المبلغ إلى «$targetAccountName» بنجاح"
+      } else {
+        "تعذر إتمام عملية التحويل"
+      }
+    }
+  }
+
   fun updateAccountInfo(
     name: String,
     phoneNumber: String,
@@ -350,17 +478,70 @@ class AccountDetailsViewModel(
     }
   }
 
-  fun sendBalanceNotification(context: Context) {
+  fun sendBalanceNotification(
+    context: Context,
+    overrideChannel: AutoMessageChannel? = null,
+    onNeedChannelChoice: ((includeDetails: Boolean) -> Unit)? = null,
+  ) {
     val data = (uiState.value as? UiState.Success)?.data ?: return
-    val channel = data.globalAutoRule?.channel?.takeIf { it != AutoMessageChannel.NONE }
-      ?: AutoMessageChannel.WHATSAPP_WITH_DETAILS
     val latestTx = data.transactions.firstOrNull()?.transaction
-    MessageDispatcher.dispatchBalanceNotification(
+
+    if (overrideChannel != null) {
+      MessageDispatcher.dispatchBalanceNotification(
+        context = context,
+        account = data.accountSummary,
+        settings = data.appSettings,
+        latestTransaction = latestTx,
+        channel = overrideChannel,
+      )
+      return
+    }
+
+    when (
+      val resolution = MessageDispatcher.resolveManualSendAction(
+        accountMode = data.accountEntity.autoMessageMode,
+        accountRule = data.accountAutoRule,
+        globalRule = data.globalAutoRule,
+      )
+    ) {
+      is ManualSendResolution.SendDirect -> {
+        MessageDispatcher.dispatchBalanceNotification(
+          context = context,
+          account = data.accountSummary,
+          settings = data.appSettings,
+          latestTransaction = latestTx,
+          channel = resolution.channel,
+        )
+      }
+      is ManualSendResolution.PromptUser -> {
+        if (onNeedChannelChoice != null) {
+          onNeedChannelChoice(resolution.includeDetails)
+        } else {
+          val fallback = if (resolution.includeDetails) {
+            AutoMessageChannel.WHATSAPP_WITH_DETAILS
+          } else {
+            AutoMessageChannel.WHATSAPP_BALANCE
+          }
+          MessageDispatcher.dispatchBalanceNotification(
+            context = context,
+            account = data.accountSummary,
+            settings = data.appSettings,
+            latestTransaction = latestTx,
+            channel = fallback,
+          )
+        }
+      }
+      ManualSendResolution.Disabled -> {
+        _statusMessage.value = "الإشعارات التلقائية متوقفة لهذا الحساب"
+      }
+    }
+  }
+
+  fun exportQuickStatement(context: Context, format: ReportExportFormat) {
+    exportAccountStatement(
       context = context,
-      account = data.accountSummary,
-      settings = data.appSettings,
-      latestTransaction = latestTx,
-      channel = channel,
+      format = format,
+      request = ReportRequest(reportType = ReportType.ACCOUNT_STATEMENT),
     )
   }
 
@@ -422,6 +603,12 @@ class AccountDetailsViewModel(
   fun clearStatusMessage() {
     _statusMessage.value = null
   }
+
+  private data class SettingsBundle(
+    val appSettings: AppSettingsEntity,
+    val globalRule: AutoMessageRuleEntity?,
+    val accountRule: AutoMessageRuleEntity?,
+  )
 
   private data class DetailsFilters(
     val currencyId: Long?,

@@ -11,6 +11,7 @@ import com.example.data.AutoBackupPreferences
 import com.example.data.AutoBackupScheduler
 import com.example.data.BackupExecutionCoordinator
 import com.example.data.BackupFileEntry
+import com.example.data.CloudBackupFileItem
 import com.example.data.DatabaseBackupManager
 import com.example.data.MessageDispatcher
 import com.example.data.ModawenDatabase
@@ -177,6 +178,9 @@ class MainViewModel(
 
   private val _restorePoints = MutableStateFlow<List<BackupFileEntry>>(emptyList())
   val restorePoints: StateFlow<List<BackupFileEntry>> = _restorePoints.asStateFlow()
+
+  private val _driveCloudBackups = MutableStateFlow<List<CloudBackupFileItem>>(emptyList())
+  val driveCloudBackups: StateFlow<List<CloudBackupFileItem>> = _driveCloudBackups.asStateFlow()
 
   private val _pdfImportSession = MutableStateFlow<PdfImportSession?>(null)
   val pdfImportSession: StateFlow<PdfImportSession?> = _pdfImportSession.asStateFlow()
@@ -420,10 +424,17 @@ class MainViewModel(
         val accountEntity = withContext(Dispatchers.IO) {
           accountRepository.getAccountById(accountId).first()
         }
+        val accountRule = withContext(Dispatchers.IO) {
+          settingsRepository.getAutoMessageRuleForAccount(accountId).first()
+        }
         val globalRule = snapshot?.globalAutoRule
           ?: settingsRepository.globalAutoMessageRule.first()
         val channel = accountEntity?.let {
-          MessageDispatcher.resolveAutoDispatchChannel(it.autoMessageMode, globalRule)
+          MessageDispatcher.resolveAutoDispatchChannel(
+            accountMode = it.autoMessageMode,
+            accountRule = accountRule,
+            globalRule = globalRule,
+          )
         }
         if (channel != null) {
           val freshSummary = withContext(Dispatchers.IO) {
@@ -708,6 +719,15 @@ class MainViewModel(
       AutoBackupPreferences.refreshState(context)
       _backupFiles.value = DatabaseBackupManager.listLocalBackups(context)
       _restorePoints.value = DatabaseBackupManager.listRestorePoints(context)
+      _driveCloudBackups.value = DatabaseBackupManager.listGoogleDriveRestoreCandidates(context)
+    }
+  }
+
+  fun restoreFromCloudItem(context: Context, item: CloudBackupFileItem) {
+    when {
+      item.uri != null -> restoreFromUri(context, item.uri)
+      item.file != null -> restoreFromFile(context, item.file)
+      else -> _statusMessage.value = "تعذر تحديد ملف النسخة السحابية"
     }
   }
 
@@ -1118,12 +1138,16 @@ class MainViewModel(
 
           val queuedNotifications = if (sendAutoNotifications) {
             val freshAccounts = accountRepository.getAllAccountsList().associateBy { it.id }
+            val accountRulesByAccountId = settingsRepository.allAutoMessageRules.first()
+              .filter { it.accountId != null }
+              .associateBy { it.accountId!! }
             val summariesCache = mutableMapOf<Pair<Long, Long>, AccountSummary?>()
 
             savedTransactions.mapIndexedNotNull { idx, savedTx ->
               val accountEntity = freshAccounts[savedTx.accountId] ?: return@mapIndexedNotNull null
               val channel = MessageDispatcher.resolveAutoDispatchChannel(
                 accountMode = accountEntity.autoMessageMode,
+                accountRule = accountRulesByAccountId[savedTx.accountId],
                 globalRule = globalRule,
               ) ?: return@mapIndexedNotNull null
 

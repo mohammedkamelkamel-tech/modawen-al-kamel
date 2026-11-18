@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
@@ -82,6 +85,7 @@ import com.example.R
 import com.example.data.AutoBackupPreferences
 import com.example.data.AutoBackupScheduler
 import com.example.data.BackupFileEntry
+import com.example.data.CloudBackupFileItem
 import com.example.data.DatabaseBackupManager
 import com.example.model.AppSettingsEntity
 import com.example.model.SyncFrequency
@@ -330,13 +334,16 @@ fun DriveSyncScreen(
 ) {
   val context = LocalContext.current
   val restorePoints by viewModel.restorePoints.collectAsStateWithLifecycle()
+  val driveCloudBackups by viewModel.driveCloudBackups.collectAsStateWithLifecycle()
   val backupPrefsState by remember { AutoBackupPreferences.stateFlow(context) }.collectAsStateWithLifecycle()
   val driveNetworkAlert by viewModel.driveNetworkAlert.collectAsStateWithLifecycle()
 
   var showDriveEmailDialog by remember { mutableStateOf(false) }
   var showTimePickerDialog by remember { mutableStateOf(false) }
   var showRestorePointsDialog by remember { mutableStateOf(false) }
+  var showDriveCloudRestoreDialog by remember { mutableStateOf(false) }
   var pendingRestoreFile by remember { mutableStateOf<BackupFileEntry?>(null) }
+  var pendingCloudRestoreItem by remember { mutableStateOf<CloudBackupFileItem?>(null) }
 
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
@@ -370,7 +377,18 @@ fun DriveSyncScreen(
     }
   }
 
-  val driveImportLauncher = rememberLauncherForActivityResult(
+  val driveCloudPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      val uri = result.data?.data
+      if (uri != null) {
+        viewModel.restoreFromUri(context, uri)
+      }
+    }
+  }
+
+  val localPhoneRestoreLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri: Uri? ->
     if (uri != null) {
@@ -450,13 +468,16 @@ fun DriveSyncScreen(
               Text("حفظ قاعدة البيانات على جوجل درايف")
             }
             OutlinedButton(
-              onClick = { driveImportLauncher.launch(arrayOf("*/*")) },
+              onClick = {
+                viewModel.refreshBackupFiles(context)
+                showDriveCloudRestoreDialog = true
+              },
               modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .testTag("drive_restore_button"),
             ) {
-              Icon(imageVector = Icons.Default.Restore, contentDescription = null)
+              Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null)
               Spacer(modifier = Modifier.width(8.dp))
               Text("إسترجاع قاعدة البيانات من جوجل درايف")
             }
@@ -795,6 +816,21 @@ fun DriveSyncScreen(
               onSelectFolder = { localFolderPickerLauncher.launch(null) },
               onClearFolder = { viewModel.clearCustomLocalBackupFolder(context) },
             )
+
+            HorizontalDivider()
+
+            Button(
+              onClick = { localPhoneRestoreLauncher.launch(arrayOf("*/*")) },
+              colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("restore_from_phone_tab_button"),
+            ) {
+              Icon(imageVector = Icons.Default.PhoneAndroid, contentDescription = null)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("استعادة البيانات من الهاتف", fontWeight = FontWeight.Bold)
+            }
           }
         }
 
@@ -853,6 +889,32 @@ fun DriveSyncScreen(
     )
   }
 
+  if (showDriveCloudRestoreDialog) {
+    GoogleDriveRestoreDialog(
+      driveEmail = settings.driveAccountEmail,
+      linkedDriveFolderLabel = backupPrefsState.driveFolderLabel,
+      cloudBackups = driveCloudBackups,
+      onSelectCloudItem = { item ->
+        showDriveCloudRestoreDialog = false
+        pendingCloudRestoreItem = item
+      },
+      onBrowseGoogleDrive = {
+        showDriveCloudRestoreDialog = false
+        val driveIntent = DatabaseBackupManager.createGoogleDriveAppGetContentIntent(context)
+        runCatching {
+          if (driveIntent != null) {
+            driveCloudPickerLauncher.launch(driveIntent)
+          } else {
+            driveCloudPickerLauncher.launch(DatabaseBackupManager.createGoogleDrivePickerIntent())
+          }
+        }.onFailure {
+          driveCloudPickerLauncher.launch(DatabaseBackupManager.createGoogleDrivePickerIntent())
+        }
+      },
+      onDismiss = { showDriveCloudRestoreDialog = false },
+    )
+  }
+
   if (showRestorePointsDialog) {
     RestorePointsDialog(
       restorePoints = restorePoints,
@@ -872,6 +934,17 @@ fun DriveSyncScreen(
         viewModel.restoreFromFile(context, entry.file)
       },
       onDismiss = { pendingRestoreFile = null },
+    )
+  }
+
+  pendingCloudRestoreItem?.let { cloudItem ->
+    ConfirmRestoreDialog(
+      fileName = "${cloudItem.name} (${cloudItem.sourceLabel})",
+      onConfirm = {
+        pendingCloudRestoreItem = null
+        viewModel.restoreFromCloudItem(context, cloudItem)
+      },
+      onDismiss = { pendingCloudRestoreItem = null },
     )
   }
 
@@ -1204,6 +1277,127 @@ private fun RestorePointsDialog(
               }
             }
           }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("إغلاق") }
+    },
+  )
+}
+
+@Composable
+private fun GoogleDriveRestoreDialog(
+  driveEmail: String,
+  linkedDriveFolderLabel: String?,
+  cloudBackups: List<CloudBackupFileItem>,
+  onSelectCloudItem: (CloudBackupFileItem) -> Unit,
+  onBrowseGoogleDrive: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = {
+      Icon(
+        imageVector = Icons.Default.AddToDrive,
+        contentDescription = null,
+        tint = ModawenBlue,
+      )
+    },
+    title = {
+      Text("استرجاع النسخة من Google Drive", fontWeight = FontWeight.Bold)
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        if (driveEmail.isNotBlank()) {
+          Text(
+            text = "حساب جوجل درايف: $driveEmail",
+            style = MaterialTheme.typography.bodySmall,
+            color = ModawenBlue,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+        if (!linkedDriveFolderLabel.isNullOrBlank()) {
+          Text(
+            text = "المجلد السحابي المرتبط: $linkedDriveFolderLabel",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        if (cloudBackups.isEmpty()) {
+          Text(
+            text = "لا توجد نسخ محفوظة مكتشفة حالياً في المجلد المرتبط. يمكنك فتح Google Drive مباشرة لاختيار ملف النسخة الاحتياطية (.db).",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          Text(
+            text = "النسخ المتوفرة من سحابة جوجل درايف:",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(200.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            items(cloudBackups, key = { "${it.name}_${it.modifiedAt}" }) { item ->
+              Surface(
+                onClick = { onSelectCloudItem(item) },
+                shape = RoundedCornerShape(10.dp),
+                color = ModawenBlueContainer.copy(alpha = 0.65f),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("drive_cloud_backup_item"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(item.name, fontWeight = FontWeight.Bold)
+                    Text(
+                      text = item.sourceLabel,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = ModawenBlue,
+                    )
+                    if (item.modifiedAt > 0L) {
+                      Text(
+                        text = "${formatBackupDate(item.modifiedAt)} • ${formatFileSize(item.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                      )
+                    }
+                  }
+                  Icon(
+                    imageVector = Icons.Default.CloudDownload,
+                    contentDescription = "استرجاع من السحابة",
+                    tint = ModawenBlue,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        HorizontalDivider()
+
+        Button(
+          onClick = onBrowseGoogleDrive,
+          colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("browse_google_drive_picker_button"),
+        ) {
+          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("تصفح واختيار ملف من سحابة Google Drive", fontWeight = FontWeight.Bold)
         }
       }
     },

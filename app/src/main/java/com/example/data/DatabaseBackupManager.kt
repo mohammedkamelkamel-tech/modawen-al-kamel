@@ -24,6 +24,15 @@ data class BackupFileEntry(
   val isRestorePoint: Boolean = false,
 )
 
+data class CloudBackupFileItem(
+  val name: String,
+  val uri: Uri? = null,
+  val file: File? = null,
+  val sizeBytes: Long = 0L,
+  val modifiedAt: Long = 0L,
+  val sourceLabel: String = "",
+)
+
 /**
  * مدير النسخ الاحتياطي والاسترجاع المحلي ومزامنة Google Drive لقاعدة بيانات Room:
  * - تفريغ سجل WAL قبل النسخ لضمان سلامة قاعدة البيانات
@@ -237,6 +246,101 @@ object DatabaseBackupManager {
           isRestorePoint = false,
         )
       }.orEmpty()
+  }
+
+  fun listGoogleDriveRestoreCandidates(context: Context): List<CloudBackupFileItem> {
+    val items = mutableListOf<CloudBackupFileItem>()
+    val seenNames = mutableSetOf<String>()
+
+    val linkedUriString = AutoBackupPreferences.getLinkedFolderUri(context)
+    if (!linkedUriString.isNullOrBlank()) {
+      runCatching {
+        val treeUri = linkedUriString.toUri()
+        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        context.contentResolver.query(
+          childrenUri,
+          arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+          ),
+          null,
+          null,
+          null,
+        )?.use { cursor ->
+          val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+          val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+          val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+          val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+          val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+          while (cursor.moveToNext()) {
+            val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
+            if (!name.endsWith(".db", ignoreCase = true) && !name.contains("modawen", ignoreCase = true)) {
+              continue
+            }
+            val docId = if (idIdx >= 0) cursor.getString(idIdx) else continue
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+            val mod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
+            items += CloudBackupFileItem(
+              name = name,
+              uri = docUri,
+              sizeBytes = size,
+              modifiedAt = mod,
+              sourceLabel = "سحابة جوجل درايف المرتبطة",
+            )
+            seenNames += name
+          }
+        }
+      }
+    }
+
+    for (snap in listDriveSyncSnapshots(context)) {
+      if (snap.name !in seenNames) {
+        items += CloudBackupFileItem(
+          name = snap.name,
+          file = snap.file,
+          sizeBytes = snap.sizeBytes,
+          modifiedAt = snap.modifiedAt,
+          sourceLabel = "لقطة مزامنة جوجل درايف",
+        )
+      }
+    }
+
+    return items.sortedByDescending { it.modifiedAt }
+  }
+
+  fun createGoogleDrivePickerIntent(): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        putExtra(
+          DocumentsContract.EXTRA_INITIAL_URI,
+          "content://com.google.android.apps.docs.storage/root".toUri(),
+        )
+      }
+    }
+  }
+
+  fun createGoogleDriveAppGetContentIntent(context: Context): Intent? {
+    if (!isPackageInstalled(context, "com.google.android.apps.docs")) return null
+    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      setPackage("com.google.android.apps.docs")
+    }
+    return if (intent.resolveActivity(context.packageManager) != null) intent else null
+  }
+
+  fun isGoogleDriveInstalled(context: Context): Boolean {
+    return isPackageInstalled(context, "com.google.android.apps.docs")
   }
 
   fun mirrorBackupToSafTree(

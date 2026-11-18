@@ -670,4 +670,130 @@ class ModawenDatabaseTest {
       )
     )
   }
+
+  @Test
+  fun testAccountAutoMessageConfigTransfersRemindersAndDriveRestore() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+
+    // 1. ترميز وفك ترميز إعدادات الرسائل التلقائية على مستوى الحساب
+    val configSmsBalance = com.example.data.AccountAutoMessageConfig(
+      detailLevel = com.example.data.AccountDetailLevel.BALANCE_ONLY,
+      preferredApp = com.example.data.PreferredSendApp.SMS,
+      applyOnSendButtonTap = true,
+    )
+    val template = com.example.data.MessageDispatcher.encodeConfigToTemplate(configSmsBalance)
+    val ruleSmsBalance = com.example.model.AutoMessageRuleEntity(
+      accountId = 1L,
+      channel = com.example.model.AutoMessageChannel.SMS_BALANCE,
+      sendOnButtonTap = true,
+      isEnabled = true,
+      customTemplate = template,
+    )
+    val decoded = com.example.data.MessageDispatcher.decodeAccountAutoMessageConfig(
+      accountMode = com.example.model.AutoMessageAccountMode.ALWAYS_ENABLED,
+      accountRule = ruleSmsBalance,
+    )
+    assertEquals(com.example.data.AccountDetailLevel.BALANCE_ONLY, decoded.detailLevel)
+    assertEquals(com.example.data.PreferredSendApp.SMS, decoded.preferredApp)
+    assertTrue(decoded.applyOnSendButtonTap)
+
+    val globalWa = com.example.model.AutoMessageRuleEntity(
+      channel = com.example.model.AutoMessageChannel.WHATSAPP_WITH_DETAILS,
+      isEnabled = true,
+    )
+    assertEquals(
+      com.example.model.AutoMessageChannel.SMS_BALANCE,
+      com.example.data.MessageDispatcher.resolveAutoDispatchChannel(
+        accountMode = com.example.model.AutoMessageAccountMode.ALWAYS_ENABLED,
+        accountRule = ruleSmsBalance,
+        globalRule = globalWa,
+      ),
+    )
+
+    val manualSms = com.example.data.MessageDispatcher.resolveManualSendAction(
+      accountMode = com.example.model.AutoMessageAccountMode.ALWAYS_ENABLED,
+      accountRule = ruleSmsBalance,
+      globalRule = globalWa,
+    )
+    assertEquals(
+      com.example.data.ManualSendResolution.SendDirect(com.example.model.AutoMessageChannel.SMS_BALANCE),
+      manualSms,
+    )
+
+    val chooseOnSendRule = com.example.model.AutoMessageRuleEntity(
+      accountId = 1L,
+      channel = com.example.model.AutoMessageChannel.WHATSAPP_WITH_DETAILS,
+      sendOnButtonTap = true,
+      isEnabled = true,
+      customTemplate = com.example.data.MessageDispatcher.encodeConfigToTemplate(
+        com.example.data.AccountAutoMessageConfig(
+          detailLevel = com.example.data.AccountDetailLevel.DETAILED,
+          preferredApp = com.example.data.PreferredSendApp.CHOOSE_ON_SEND,
+          applyOnSendButtonTap = true,
+        )
+      ),
+    )
+    val manualPrompt = com.example.data.MessageDispatcher.resolveManualSendAction(
+      accountMode = com.example.model.AutoMessageAccountMode.ALWAYS_ENABLED,
+      accountRule = chooseOnSendRule,
+      globalRule = globalWa,
+    )
+    assertEquals(
+      com.example.data.ManualSendResolution.PromptUser(includeDetails = true),
+      manualPrompt,
+    )
+
+    // 2. التحويل بين الحسابات والتذكير
+    val catId = db.categoryDao().insertCategory(CategoryEntity(name = "عام"))
+    val curId = db.currencyDao().insertCurrency(CurrencyEntity(name = "ريال", isDefault = true))
+    val sourceId = accountRepository.insertAccount(
+      AccountEntity(name = "بقاله الريمي", categoryId = catId, currencyId = curId)
+    )
+    val targetId = accountRepository.insertAccount(
+      AccountEntity(name = "عبدة وصابي", categoryId = catId, currencyId = curId)
+    )
+
+    val transferOk = transactionRepository.transferBetweenAccounts(
+      fromAccountId = sourceId,
+      fromAccountName = "بقاله الريمي",
+      toAccountId = targetId,
+      toAccountName = "عبدة وصابي",
+      currencyId = curId,
+      amount = 3500.0,
+      details = "سداد مشترك",
+      timestamp = 50_000L,
+    )
+    assertTrue(transferOk)
+
+    val sourceSummary = accountRepository.getAccountSummaryById(sourceId).first()!!
+    val targetSummary = accountRepository.getAccountSummaryById(targetId).first()!!
+    assertEquals(-3500.0, sourceSummary.netBalance, 0.001)
+    assertEquals(3500.0, targetSummary.netBalance, 0.001)
+
+    accountRepository.updateAccountReminder(sourceId, 999_000L)
+    assertEquals(999_000L, accountRepository.getAccountById(sourceId).first()!!.reminderTimestamp)
+    accountRepository.updateAccountReminder(sourceId, null)
+    assertEquals(null, accountRepository.getAccountById(sourceId).first()!!.reminderTimestamp)
+
+    // 3. التحقق من توجيه منتقي الاسترجاع السحابي لجوجل درايف وعدم فتح ذاكرة الهاتف
+    val driveIntent = com.example.data.DatabaseBackupManager.createGoogleDrivePickerIntent()
+    assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, driveIntent.action)
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+      val initialUri = driveIntent.getParcelableExtra<android.net.Uri>(
+        android.provider.DocumentsContract.EXTRA_INITIAL_URI
+      )
+      assertEquals(
+        "content://com.google.android.apps.docs.storage/root",
+        initialUri?.toString(),
+      )
+    }
+
+    val snapshotEntry = com.example.data.DatabaseBackupManager.createDriveSyncSnapshot(
+      context = context,
+      database = db,
+      frequency = com.example.model.SyncFrequency.DAILY,
+    )
+    val candidates = com.example.data.DatabaseBackupManager.listGoogleDriveRestoreCandidates(context)
+    assertTrue(candidates.any { it.name == snapshotEntry.name })
+  }
 }

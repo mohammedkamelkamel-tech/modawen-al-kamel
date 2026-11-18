@@ -181,6 +181,13 @@ interface AccountDao {
     updatedAt: Long = System.currentTimeMillis(),
   )
 
+  @Query("UPDATE accounts SET reminderTimestamp = :reminderTimestamp, updatedAt = :updatedAt WHERE id = :accountId")
+  suspend fun updateAccountReminder(
+    accountId: Long,
+    reminderTimestamp: Long?,
+    updatedAt: Long = System.currentTimeMillis(),
+  )
+
   @Query("UPDATE accounts SET updatedAt = :updatedAt WHERE id = :accountId")
   suspend fun touchAccount(accountId: Long, updatedAt: Long = System.currentTimeMillis())
 

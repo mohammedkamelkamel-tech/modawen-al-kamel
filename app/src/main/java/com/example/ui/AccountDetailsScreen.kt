@@ -33,10 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AlarmAdd
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -53,6 +56,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,20 +90,28 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.MessageDispatcher
+import com.example.data.ReportExportFormat
 import com.example.model.AccountEntity
 import com.example.model.AccountSummary
+import com.example.model.AutoMessageChannel
 import com.example.model.CurrencyEntity
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
 import com.example.model.TransactionWithBalance
+import com.example.ui.components.AccountAutoMessagesDialog
+import com.example.ui.components.AccountReminderDialog
 import com.example.ui.components.ConfirmDeleteAccountDialog
+import com.example.ui.components.DateRangeFilterDialog
+import com.example.ui.components.DisplayOptionsDialog
 import com.example.ui.components.EditAccountDialog
 import com.example.ui.components.ReportsDialog
+import com.example.ui.components.SendChannelChooserDialog
 import com.example.ui.components.TransactionFormDialog
+import com.example.ui.components.TransferAmountDialog
+import com.example.ui.components.WhatsAppPreferenceDialog
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.CreditGreenSoft
 import com.example.ui.theme.DebitRed
@@ -140,6 +152,13 @@ fun AccountDetailsScreen(
   var showDeleteAccountDialog by remember { mutableStateOf(false) }
   var showStatementReportDialog by remember { mutableStateOf(false) }
   var showCurrencyPicker by remember { mutableStateOf(false) }
+  var showAccountAutoMsgDialog by remember { mutableStateOf(false) }
+  var showWhatsAppVersionDialog by remember { mutableStateOf(false) }
+  var showReminderDialog by remember { mutableStateOf(false) }
+  var showDateFilterDialog by remember { mutableStateOf(false) }
+  var showDisplayOptionsDialog by remember { mutableStateOf(false) }
+  var showTransferDialog by remember { mutableStateOf(false) }
+  var channelChooserIncludeDetails by remember { mutableStateOf<Boolean?>(null) }
 
   LaunchedEffect(statusMessage) {
     statusMessage?.let { msg ->
@@ -198,12 +217,22 @@ fun AccountDetailsScreen(
           }
 
           IconButton(
-            onClick = { showStatementReportDialog = true },
-            modifier = Modifier.testTag("details_report_button"),
+            onClick = { viewModel.exportQuickStatement(context, ReportExportFormat.PDF) },
+            modifier = Modifier.testTag("details_quick_pdf_button"),
           ) {
             Icon(
               imageVector = Icons.Default.PictureAsPdf,
-              contentDescription = stringResource(R.string.export_reports_desc),
+              contentDescription = "تصدير سريع PDF",
+            )
+          }
+
+          IconButton(
+            onClick = { viewModel.exportQuickStatement(context, ReportExportFormat.EXCEL_CSV) },
+            modifier = Modifier.testTag("details_quick_excel_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.TableChart,
+              contentDescription = "تصدير سريع Excel",
             )
           }
 
@@ -222,10 +251,17 @@ fun AccountDetailsScreen(
               onDismissRequest = { showOverflowMenu = false },
             ) {
               DropdownMenuItem(
-                text = { Text("تعديل بيانات العميل") },
+                text = { Text("إعدادات الرسائل التلقائية على مستوى الحساب") },
                 onClick = {
                   showOverflowMenu = false
-                  showEditAccountDialog = true
+                  showAccountAutoMsgDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("تحديد إصدار الواتس المفضل للرسائل") },
+                onClick = {
+                  showOverflowMenu = false
+                  showWhatsAppVersionDialog = true
                 },
               )
               DropdownMenuItem(
@@ -236,6 +272,13 @@ fun AccountDetailsScreen(
                 },
               )
               DropdownMenuItem(
+                text = { Text("إضافة تذكير") },
+                onClick = {
+                  showOverflowMenu = false
+                  showReminderDialog = true
+                },
+              )
+              DropdownMenuItem(
                 text = { Text("الإنتقال السريع للعملات") },
                 onClick = {
                   showOverflowMenu = false
@@ -243,34 +286,39 @@ fun AccountDetailsScreen(
                 },
               )
               DropdownMenuItem(
-                text = {
-                  Text(
-                    if (successData?.showTimeInRows == true) "إخفاء الوقت في العمليات"
-                    else "إظهار الوقت في العمليات"
-                  )
-                },
+                text = { Text("البحث بالتاريخ") },
                 onClick = {
                   showOverflowMenu = false
-                  viewModel.toggleShowTime()
+                  showDateFilterDialog = true
                 },
               )
               DropdownMenuItem(
-                text = {
-                  Text(
-                    if (successData?.sortDescending == true) "ترتيب من الأقدم للأحدث"
-                    else "ترتيب من الأحدث للأقدم"
-                  )
-                },
-                onClick = {
-                  showOverflowMenu = false
-                  viewModel.toggleSortOrder()
-                },
-              )
-              DropdownMenuItem(
-                text = { Text("إصدار تقرير كشف الحساب") },
+                text = { Text("إصدار تقرير") },
                 onClick = {
                   showOverflowMenu = false
                   showStatementReportDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("طريقة عرض العمليات") },
+                onClick = {
+                  showOverflowMenu = false
+                  showDisplayOptionsDialog = true
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("تحويل مبلغ") },
+                onClick = {
+                  showOverflowMenu = false
+                  showTransferDialog = true
+                },
+              )
+              HorizontalDivider()
+              DropdownMenuItem(
+                text = { Text("تعديل بيانات العميل") },
+                onClick = {
+                  showOverflowMenu = false
+                  showEditAccountDialog = true
                 },
               )
               DropdownMenuItem(
@@ -329,10 +377,17 @@ fun AccountDetailsScreen(
               context.startActivity(intent)
             },
             onSendBalanceMessage = {
-              viewModel.sendBalanceNotification(context)
+              viewModel.sendBalanceNotification(
+                context = context,
+                onNeedChannelChoice = { includeDetails ->
+                  channelChooserIncludeDetails = includeDetails
+                },
+              )
             },
             onCurrencySwitchClick = { showCurrencyPicker = true },
-            onToggleSortOrder = viewModel::toggleSortOrder,
+            onReminderClick = { showReminderDialog = true },
+            onTransferClick = { showTransferDialog = true },
+            onClearDateFilter = { viewModel.setDateFilter(null, null) },
             onToggleCreditCeiling = viewModel::toggleCreditCeiling,
             onToggleDebitCeiling = viewModel::toggleDebitCeiling,
             onEditCeilingsClick = { showEditCeilingDialog = true },
@@ -346,6 +401,7 @@ fun AccountDetailsScreen(
           if (showAddTransactionDialog) {
             val resolvedAutoChannel = MessageDispatcher.resolveAutoDispatchChannel(
               accountMode = data.accountEntity.autoMessageMode,
+              accountRule = data.accountAutoRule,
               globalRule = data.globalAutoRule,
             )
             TransactionFormDialog(
@@ -449,6 +505,121 @@ fun AccountDetailsScreen(
             )
           }
 
+          if (showAccountAutoMsgDialog) {
+            val initialConfig = MessageDispatcher.decodeAccountAutoMessageConfig(
+              accountMode = data.accountEntity.autoMessageMode,
+              accountRule = data.accountAutoRule,
+            )
+            AccountAutoMessagesDialog(
+              initialConfig = initialConfig,
+              onDismiss = { showAccountAutoMsgDialog = false },
+              onSave = { config ->
+                viewModel.saveAccountAutoMessageConfig(config)
+                showAccountAutoMsgDialog = false
+              },
+            )
+          }
+
+          if (showWhatsAppVersionDialog) {
+            WhatsAppPreferenceDialog(
+              currentPreference = data.appSettings.whatsappPreference,
+              onDismiss = { showWhatsAppVersionDialog = false },
+              onSave = { pref ->
+                viewModel.saveWhatsAppPreference(pref)
+                showWhatsAppVersionDialog = false
+              },
+            )
+          }
+
+          if (showReminderDialog) {
+            AccountReminderDialog(
+              currentReminderMillis = data.accountEntity.reminderTimestamp,
+              onDismiss = { showReminderDialog = false },
+              onSave = { reminderMillis ->
+                viewModel.saveAccountReminder(reminderMillis)
+                showReminderDialog = false
+              },
+            )
+          }
+
+          if (showDateFilterDialog) {
+            DateRangeFilterDialog(
+              initialRange = data.dateFilterRange,
+              onDismiss = { showDateFilterDialog = false },
+              onClearFilter = {
+                viewModel.setDateFilter(null, null)
+                showDateFilterDialog = false
+              },
+              onApply = { start, end ->
+                viewModel.setDateFilter(start, end)
+                showDateFilterDialog = false
+              },
+            )
+          }
+
+          if (showDisplayOptionsDialog) {
+            DisplayOptionsDialog(
+              currentShowTime = data.showTimeInRows,
+              currentSortDescending = data.sortDescending,
+              onDismiss = { showDisplayOptionsDialog = false },
+              onApply = { showTime, sortDesc ->
+                viewModel.setDisplayOptions(showTime, sortDesc)
+                showDisplayOptionsDialog = false
+              },
+            )
+          }
+
+          if (showTransferDialog) {
+            val otherAccounts = data.allAccounts.filter { it.id != data.accountEntity.id }
+            TransferAmountDialog(
+              sourceAccountName = data.accountSummary.name,
+              targetAccounts = otherAccounts,
+              currencies = data.currencies,
+              defaultCurrencyId = data.selectedCurrencyId ?: data.accountSummary.currencyId,
+              onDismiss = { showTransferDialog = false },
+              onConfirmTransfer = { target, curId, amount, details ->
+                viewModel.transferAmount(
+                  targetAccountId = target.id,
+                  targetAccountName = target.name,
+                  currencyId = curId,
+                  amount = amount,
+                  details = details,
+                )
+                showTransferDialog = false
+              },
+            )
+          }
+
+          channelChooserIncludeDetails?.let { includeDetails ->
+            SendChannelChooserDialog(
+              accountName = data.accountSummary.name,
+              includeDetails = includeDetails,
+              onSendWhatsApp = {
+                channelChooserIncludeDetails = null
+                viewModel.sendBalanceNotification(
+                  context = context,
+                  overrideChannel = if (includeDetails) {
+                    AutoMessageChannel.WHATSAPP_WITH_DETAILS
+                  } else {
+                    AutoMessageChannel.WHATSAPP_BALANCE
+                  },
+                )
+              },
+              onSendSms = {
+                channelChooserIncludeDetails = null
+                viewModel.sendBalanceNotification(
+                  context = context,
+                  overrideChannel = if (includeDetails) {
+                    AutoMessageChannel.SMS_WITH_DETAILS
+                  } else {
+                    AutoMessageChannel.SMS_BALANCE
+                  },
+                )
+              },
+              onDismiss = { channelChooserIncludeDetails = null },
+            )
+          }
+
           if (showEditAccountDialog) {
             EditAccountDialog(
               initialName = data.accountEntity.name,
@@ -494,7 +665,9 @@ private fun AccountDetailsBody(
   onCallClick: (String) -> Unit,
   onSendBalanceMessage: () -> Unit,
   onCurrencySwitchClick: () -> Unit,
-  onToggleSortOrder: () -> Unit,
+  onReminderClick: () -> Unit,
+  onTransferClick: () -> Unit,
+  onClearDateFilter: () -> Unit,
   onToggleCreditCeiling: (Boolean) -> Unit,
   onToggleDebitCeiling: (Boolean) -> Unit,
   onEditCeilingsClick: () -> Unit,
@@ -546,29 +719,33 @@ private fun AccountDetailsBody(
         }
       }
 
-      // شريط الأيقونات السريعة
+      // شريط الأيقونات السريعة (العملات، الإرسال، التذكير، التحويل)
       Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
       ) {
         Row(
-          modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+          modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
           horizontalArrangement = Arrangement.spacedBy(2.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           IconButton(
             onClick = onCurrencySwitchClick,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier
+              .size(40.dp)
+              .testTag("quick_currency_button"),
           ) {
             Icon(
               imageVector = Icons.Default.AttachMoney,
-              contentDescription = "تبديل العملة",
+              contentDescription = "الإنتقال السريع للعملات",
               tint = ModawenBlue,
             )
           }
           IconButton(
             onClick = onSendBalanceMessage,
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier
+              .size(40.dp)
+              .testTag("quick_send_message_button"),
           ) {
             Icon(
               imageVector = Icons.AutoMirrored.Filled.Chat,
@@ -577,15 +754,84 @@ private fun AccountDetailsBody(
             )
           }
           IconButton(
-            onClick = onToggleSortOrder,
-            modifier = Modifier.size(40.dp),
+            onClick = onReminderClick,
+            modifier = Modifier
+              .size(40.dp)
+              .testTag("quick_reminder_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.AlarmAdd,
+              contentDescription = "إضافة تذكير",
+              tint = if (entity.reminderTimestamp != null) CreditGreen else ModawenBlue,
+            )
+          }
+          IconButton(
+            onClick = onTransferClick,
+            modifier = Modifier
+              .size(40.dp)
+              .testTag("quick_transfer_button"),
           ) {
             Icon(
               imageVector = Icons.Default.SwapHoriz,
-              contentDescription = "عكس ترتيب العمليات",
+              contentDescription = "تحويل مبلغ",
               tint = ModawenBlue,
             )
           }
+        }
+      }
+    }
+
+    if (entity.reminderTimestamp != null || data.dateFilterRange != null) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        entity.reminderTimestamp?.let { reminderTs ->
+          val remFmt = remember(reminderTs) {
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(reminderTs))
+          }
+          AssistChip(
+            onClick = onReminderClick,
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Default.AlarmAdd,
+                contentDescription = null,
+                tint = CreditGreen,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            label = { Text("تذكير: $remFmt", style = MaterialTheme.typography.labelMedium) },
+          )
+        }
+        data.dateFilterRange?.let { range ->
+          val fmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+          AssistChip(
+            onClick = onClearDateFilter,
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Default.DateRange,
+                contentDescription = null,
+                tint = ModawenBlue,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            trailingIcon = {
+              Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "مسح الفلتر",
+                modifier = Modifier.size(14.dp),
+              )
+            },
+            label = {
+              Text(
+                "${fmt.format(Date(range.first))} → ${fmt.format(Date(range.second))}",
+                style = MaterialTheme.typography.labelMedium,
+              )
+            },
+          )
         }
       }
     }
