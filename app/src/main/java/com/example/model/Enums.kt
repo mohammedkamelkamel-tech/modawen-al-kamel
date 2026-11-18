@@ -18,7 +18,16 @@ enum class AutoMessageChannel {
   SMS_BALANCE,
   SMS_WITH_DETAILS,
   WHATSAPP_BALANCE,
-  WHATSAPP_WITH_DETAILS,
+  WHATSAPP_WITH_DETAILS;
+
+  val labelAr: String
+    get() = when (this) {
+      NONE -> "بدون إشعار تلقائي"
+      SMS_BALANCE -> "رسالة نصية SMS (الرصيد فقط)"
+      SMS_WITH_DETAILS -> "رسالة نصية SMS (مع التفاصيل)"
+      WHATSAPP_BALANCE -> "واتساب (الرصيد فقط)"
+      WHATSAPP_WITH_DETAILS -> "واتساب (مع التفاصيل)"
+    }
 }
 
 /**

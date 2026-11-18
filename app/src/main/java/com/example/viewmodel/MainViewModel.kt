@@ -25,6 +25,7 @@ import com.example.data.repository.TransactionRepository
 import com.example.model.AccountEntity
 import com.example.model.AccountSummary
 import com.example.model.AppSettingsEntity
+import com.example.model.AutoMessageChannel
 import com.example.model.AutoMessageRuleEntity
 import com.example.model.CategoryEntity
 import com.example.model.CategoryWithCount
@@ -93,6 +94,46 @@ data class PdfImportSession(
   val isPosting: Boolean = false,
 )
 
+enum class BatchDispatchStatus {
+  PENDING,
+  DISPATCHED,
+  SKIPPED,
+}
+
+data class PendingBatchNotification(
+  val id: Long,
+  val account: AccountSummary,
+  val latestTransaction: TransactionEntity,
+  val settings: AppSettingsEntity,
+  val channel: AutoMessageChannel,
+  val previewMessage: String,
+  val status: BatchDispatchStatus = BatchDispatchStatus.PENDING,
+)
+
+data class BatchNotificationQueueState(
+  val items: List<PendingBatchNotification> = emptyList(),
+  val autoAdvanceOnReturn: Boolean = true,
+  val awaitingResumeForNext: Boolean = false,
+) {
+  val nextPendingIndex: Int?
+    get() = items.indexOfFirst { it.status == BatchDispatchStatus.PENDING }.takeIf { it >= 0 }
+
+  val dispatchedCount: Int
+    get() = items.count { it.status == BatchDispatchStatus.DISPATCHED }
+
+  val pendingCount: Int
+    get() = items.count { it.status == BatchDispatchStatus.PENDING }
+
+  val isCompleted: Boolean
+    get() = pendingCount == 0
+}
+
+private data class PdfPostingOutcome(
+  val insertedCount: Int,
+  val notifications: List<PendingBatchNotification>,
+  val notificationSoundEnabled: Boolean,
+)
+
 data class MainUiData(
   val categories: List<CategoryWithCount> = emptyList(),
   val currencies: List<CurrencyWithCount> = emptyList(),
@@ -139,6 +180,10 @@ class MainViewModel(
 
   private val _isParsingPdf = MutableStateFlow(false)
   val isParsingPdf: StateFlow<Boolean> = _isParsingPdf.asStateFlow()
+
+  private val _batchNotificationQueue = MutableStateFlow<BatchNotificationQueueState?>(null)
+  val batchNotificationQueue: StateFlow<BatchNotificationQueueState?> =
+    _batchNotificationQueue.asStateFlow()
 
   private data class FilterParams(
     val categoryId: Long?,
@@ -856,7 +901,10 @@ class MainViewModel(
     _pdfImportSession.value = null
   }
 
-  fun confirmPdfAutoPosting(context: Context) {
+  fun confirmPdfAutoPosting(
+    context: Context,
+    sendAutoNotifications: Boolean = true,
+  ) {
     val session = _pdfImportSession.value ?: return
     if (session.isPosting) return
     val uiData = (uiState.value as? UiState.Success)?.data
@@ -921,18 +969,168 @@ class MainViewModel(
               details = item.formattedDetails.trim(),
             )
           }
-          transactionRepository.insertTransactionsBatch(toInsert)
+
+          val savedTransactions = transactionRepository.insertTransactionsBatchReturningSaved(toInsert)
+          val settings = uiData?.appSettings ?: settingsRepository.appSettings.first()
+          val globalRule = uiData?.globalAutoRule ?: settingsRepository.globalAutoMessageRule.first()
+
+          val queuedNotifications = if (sendAutoNotifications) {
+            val freshAccounts = accountRepository.getAllAccountsList().associateBy { it.id }
+            val summariesCache = mutableMapOf<Pair<Long, Long>, AccountSummary?>()
+
+            savedTransactions.mapIndexedNotNull { idx, savedTx ->
+              val accountEntity = freshAccounts[savedTx.accountId] ?: return@mapIndexedNotNull null
+              val channel = MessageDispatcher.resolveAutoDispatchChannel(
+                accountMode = accountEntity.autoMessageMode,
+                globalRule = globalRule,
+              ) ?: return@mapIndexedNotNull null
+
+              val summary = summariesCache.getOrPut(savedTx.accountId to savedTx.currencyId) {
+                accountRepository.getAccountSummaryById(
+                  accountId = savedTx.accountId,
+                  currencyId = savedTx.currencyId,
+                ).first() ?: accountRepository.getAccountSummaryById(savedTx.accountId, null).first()
+              } ?: return@mapIndexedNotNull null
+
+              val includeDetails = channel == AutoMessageChannel.SMS_WITH_DETAILS ||
+                channel == AutoMessageChannel.WHATSAPP_WITH_DETAILS
+              val preview = MessageDispatcher.formatBalanceNotification(
+                account = summary,
+                settings = settings,
+                latestTransaction = savedTx,
+                includeDetails = includeDetails,
+              )
+              PendingBatchNotification(
+                id = if (savedTx.id > 0L) savedTx.id else (idx + 1).toLong(),
+                account = summary,
+                latestTransaction = savedTx,
+                settings = settings,
+                channel = channel,
+                previewMessage = preview,
+              )
+            }
+          } else {
+            emptyList()
+          }
+
+          PdfPostingOutcome(
+            insertedCount = savedTransactions.size,
+            notifications = queuedNotifications,
+            notificationSoundEnabled = settings.enableNotificationSound,
+          )
         }
-      }.onSuccess { insertedCount ->
+      }.onSuccess { outcome ->
         _pdfImportSession.value = null
-        val soundOn = (uiState.value as? UiState.Success)?.data?.appSettings?.enableNotificationSound == true
-        AppSecurityManager.playNotificationSoundIfEnabled(context, soundOn)
-        _statusMessage.value = "تم التقييد التلقائي لـ $insertedCount عملية بنجاح"
+        AppSecurityManager.playNotificationSoundIfEnabled(context, outcome.notificationSoundEnabled)
+        when {
+          outcome.notifications.isEmpty() -> {
+            _statusMessage.value = "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية بنجاح"
+          }
+          outcome.notifications.size == 1 -> {
+            val single = outcome.notifications.first()
+            MessageDispatcher.dispatchBalanceNotification(
+              context = context,
+              account = single.account,
+              settings = single.settings,
+              latestTransaction = single.latestTransaction,
+              channel = single.channel,
+            )
+            _statusMessage.value =
+              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية وإرسال الإشعار تلقائياً لـ «${single.account.name}»"
+          }
+          else -> {
+            _batchNotificationQueue.value = BatchNotificationQueueState(
+              items = outcome.notifications,
+              autoAdvanceOnReturn = true,
+              awaitingResumeForNext = false,
+            )
+            dispatchNextBatchNotification(context)
+            _statusMessage.value =
+              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية وبدء إرسال إشعارات (${outcome.notifications.size}) محلات"
+          }
+        }
       }.onFailure { err ->
         _pdfImportSession.value = session.copy(isPosting = false)
         _statusMessage.value = "تعذر حفظ القيود المستوردة: ${err.localizedMessage ?: "خطأ"}"
       }
     }
+  }
+
+  fun dispatchNextBatchNotification(context: Context) {
+    val queue = _batchNotificationQueue.value ?: return
+    val nextIdx = queue.nextPendingIndex ?: return
+    val target = queue.items[nextIdx]
+
+    val launched = runCatching {
+      MessageDispatcher.dispatchBalanceNotification(
+        context = context,
+        account = target.account,
+        settings = target.settings,
+        latestTransaction = target.latestTransaction,
+        channel = target.channel,
+      )
+    }.getOrDefault(false)
+
+    val updatedItems = queue.items.mapIndexed { idx, item ->
+      if (idx == nextIdx && launched) {
+        item.copy(status = BatchDispatchStatus.DISPATCHED)
+      } else {
+        item
+      }
+    }
+    val hasMorePending = updatedItems.any { it.status == BatchDispatchStatus.PENDING }
+    _batchNotificationQueue.value = queue.copy(
+      items = updatedItems,
+      awaitingResumeForNext = launched && hasMorePending,
+    )
+  }
+
+  fun dispatchBatchNotificationItem(context: Context, itemId: Long) {
+    val queue = _batchNotificationQueue.value ?: return
+    val target = queue.items.firstOrNull { it.id == itemId } ?: return
+    val launched = runCatching {
+      MessageDispatcher.dispatchBalanceNotification(
+        context = context,
+        account = target.account,
+        settings = target.settings,
+        latestTransaction = target.latestTransaction,
+        channel = target.channel,
+      )
+    }.getOrDefault(false)
+
+    val updatedItems = queue.items.map { item ->
+      if (item.id == itemId && launched) {
+        item.copy(status = BatchDispatchStatus.DISPATCHED)
+      } else {
+        item
+      }
+    }
+    val hasMorePending = updatedItems.any { it.status == BatchDispatchStatus.PENDING }
+    _batchNotificationQueue.value = queue.copy(
+      items = updatedItems,
+      awaitingResumeForNext = launched && hasMorePending,
+    )
+  }
+
+  fun skipBatchNotificationItem(itemId: Long) {
+    val queue = _batchNotificationQueue.value ?: return
+    val updatedItems = queue.items.map { item ->
+      if (item.id == itemId) item.copy(status = BatchDispatchStatus.SKIPPED) else item
+    }
+    val hasMorePending = updatedItems.any { it.status == BatchDispatchStatus.PENDING }
+    _batchNotificationQueue.value = queue.copy(
+      items = updatedItems,
+      awaitingResumeForNext = if (hasMorePending) queue.awaitingResumeForNext else false,
+    )
+  }
+
+  fun toggleBatchAutoAdvance(enabled: Boolean) {
+    val queue = _batchNotificationQueue.value ?: return
+    _batchNotificationQueue.value = queue.copy(autoAdvanceOnReturn = enabled)
+  }
+
+  fun dismissBatchNotificationQueue() {
+    _batchNotificationQueue.value = null
   }
 
   private fun startOfDay(millis: Long): Long {

@@ -69,11 +69,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +87,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -97,6 +102,7 @@ import com.example.model.AutoMessageAccountMode
 import com.example.model.LedgerTotals
 import com.example.ui.components.AddAccountDialog
 import com.example.ui.components.AppLockOverlay
+import com.example.ui.components.BatchNotificationQueueDialog
 import com.example.ui.components.ModawenDrawerSheet
 import com.example.ui.components.PdfImportReviewDialog
 import com.example.ui.components.ReportsDialog
@@ -116,6 +122,8 @@ import com.example.viewmodel.UiState
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -314,13 +322,66 @@ private fun AccountsDashboardScaffold(
   viewModel: MainViewModel,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val coroutineScope = rememberCoroutineScope()
   val pdfImportSession by viewModel.pdfImportSession.collectAsStateWithLifecycle()
   val isParsingPdf by viewModel.isParsingPdf.collectAsStateWithLifecycle()
+  val batchNotificationQueue by viewModel.batchNotificationQueue.collectAsStateWithLifecycle()
   var isSearchVisible by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showReportsDialog by remember { mutableStateOf(false) }
   var showAddAccountDialog by remember { mutableStateOf(false) }
   var selectedAccountForTx by remember { mutableStateOf<AccountSummary?>(null) }
+  var sendPdfAutoNotifications by remember(pdfImportSession?.reportTimestamp) {
+    mutableStateOf(true)
+  }
+
+  val latestQueue by rememberUpdatedState(batchNotificationQueue)
+  DisposableEffect(lifecycleOwner) {
+    var hasPausedForExternalSend = false
+    var autoAdvanceJob: Job? = null
+    val observer = LifecycleEventObserver { _, event ->
+      val queue = latestQueue
+      when (event) {
+        Lifecycle.Event.ON_PAUSE -> {
+          autoAdvanceJob?.cancel()
+          if (queue != null && queue.awaitingResumeForNext) {
+            hasPausedForExternalSend = true
+          }
+        }
+        Lifecycle.Event.ON_RESUME -> {
+          if (
+            hasPausedForExternalSend &&
+            queue != null &&
+            queue.awaitingResumeForNext &&
+            queue.autoAdvanceOnReturn &&
+            queue.nextPendingIndex != null
+          ) {
+            hasPausedForExternalSend = false
+            autoAdvanceJob?.cancel()
+            autoAdvanceJob = coroutineScope.launch {
+              delay(450L)
+              val refreshed = latestQueue
+              if (
+                refreshed != null &&
+                refreshed.awaitingResumeForNext &&
+                refreshed.autoAdvanceOnReturn &&
+                refreshed.nextPendingIndex != null
+              ) {
+                viewModel.dispatchNextBatchNotification(context)
+              }
+            }
+          }
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      autoAdvanceJob?.cancel()
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   val pdfPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
@@ -751,20 +812,43 @@ private fun AccountsDashboardScaffold(
   }
 
   pdfImportSession?.let { session ->
+    val resolvedGlobalChannel = MessageDispatcher.resolveAutoDispatchChannel(
+      accountMode = AutoMessageAccountMode.GLOBAL_DEFAULT,
+      globalRule = data.globalAutoRule,
+    )
     PdfImportReviewDialog(
       session = session,
       availableAccounts = data.accounts,
       creditLabel = data.appSettings.creditLabel,
       debitLabel = data.appSettings.debitLabel,
       currencyName = selectedCurrencyName,
+      autoNotifyChannel = resolvedGlobalChannel,
+      sendAutoNotifications = sendPdfAutoNotifications,
+      onToggleSendAutoNotifications = { sendPdfAutoNotifications = it },
       onCollectorPhraseChange = viewModel::updatePdfImportCollectorPhrase,
       onToggleSelected = viewModel::togglePdfItemSelected,
       onToggleCreateAccount = viewModel::togglePdfItemCreateAccount,
       onAssignAccount = viewModel::assignPdfItemAccount,
       onToggleType = viewModel::togglePdfItemType,
       onUpdateDetails = viewModel::updatePdfItemDetails,
-      onConfirmAutoPost = { viewModel.confirmPdfAutoPosting(context) },
+      onConfirmAutoPost = {
+        viewModel.confirmPdfAutoPosting(
+          context = context,
+          sendAutoNotifications = sendPdfAutoNotifications,
+        )
+      },
       onDismiss = viewModel::dismissPdfImportSession,
+    )
+  }
+
+  batchNotificationQueue?.let { queue ->
+    BatchNotificationQueueDialog(
+      queue = queue,
+      onDispatchNext = { viewModel.dispatchNextBatchNotification(context) },
+      onDispatchItem = { itemId -> viewModel.dispatchBatchNotificationItem(context, itemId) },
+      onSkipItem = viewModel::skipBatchNotificationItem,
+      onToggleAutoAdvance = viewModel::toggleBatchAutoAdvance,
+      onDismiss = viewModel::dismissBatchNotificationQueue,
     )
   }
 }

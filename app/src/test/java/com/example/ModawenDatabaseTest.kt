@@ -398,4 +398,116 @@ class ModawenDatabaseTest {
     assertTrue(!balanceOnly.contains("التفاصيل:"))
     assertTrue(balanceOnly.contains("الرصيد عليكم: 5,850 ريال"))
   }
+
+  @Test
+  fun testBatchPostingNotificationQueueCreationAndProgression() = runTest {
+    val catId = db.categoryDao().insertCategory(CategoryEntity(name = "عام"))
+    val curId = db.currencyDao().insertCurrency(CurrencyEntity(name = "ريال", isDefault = true))
+    val acc1Id = accountRepository.insertAccount(
+      AccountEntity(name = "الريمي", categoryId = catId, currencyId = curId, phoneNumber = "776050808")
+    )
+    val acc2Id = accountRepository.insertAccount(
+      AccountEntity(
+        name = "عبدة وصابي",
+        categoryId = catId,
+        currencyId = curId,
+        phoneNumber = "777112233",
+        autoMessageMode = com.example.model.AutoMessageAccountMode.ALWAYS_DISABLED,
+      )
+    )
+    val acc3Id = accountRepository.insertAccount(
+      AccountEntity(name = "مدين", categoryId = catId, currencyId = curId, phoneNumber = "771223344")
+    )
+
+    val saved = transactionRepository.insertTransactionsBatchReturningSaved(
+      listOf(
+        TransactionEntity(
+          accountId = acc1Id,
+          currencyId = curId,
+          amount = 5850.0,
+          type = TransactionType.DEBIT,
+          timestamp = 10_000L,
+          details = "0 - 0 - 0 - 13 بيد محمد ثابت",
+        ),
+        TransactionEntity(
+          accountId = acc2Id,
+          currencyId = curId,
+          amount = 8500.0,
+          type = TransactionType.DEBIT,
+          timestamp = 10_000L,
+          details = "100 - 0 - 0 - 0 بيد محمد ثابت",
+        ),
+        TransactionEntity(
+          accountId = acc3Id,
+          currencyId = curId,
+          amount = 7225.0,
+          type = TransactionType.DEBIT,
+          timestamp = 10_000L,
+          details = "40 - 15 - 5 - 0 بيد محمد ثابت",
+        ),
+      )
+    )
+
+    assertEquals(3, saved.size)
+    assertTrue(saved.all { it.id > 0L })
+
+    val globalRule = com.example.model.AutoMessageRuleEntity(
+      channel = com.example.model.AutoMessageChannel.WHATSAPP_WITH_DETAILS,
+      isEnabled = true,
+    )
+    val settings = AppSettingsEntity()
+    val accountsMap = accountRepository.getAllAccountsList().associateBy { it.id }
+
+    val queued = saved.mapNotNull { tx ->
+      val entity = accountsMap[tx.accountId] ?: return@mapNotNull null
+      val channel = MessageDispatcher.resolveAutoDispatchChannel(entity.autoMessageMode, globalRule)
+        ?: return@mapNotNull null
+      val summary = accountRepository.getAccountSummaryById(tx.accountId, tx.currencyId).first()!!
+      com.example.viewmodel.PendingBatchNotification(
+        id = tx.id,
+        account = summary,
+        latestTransaction = tx,
+        settings = settings,
+        channel = channel,
+        previewMessage = MessageDispatcher.formatBalanceNotification(
+          account = summary,
+          settings = settings,
+          latestTransaction = tx,
+          includeDetails = true,
+        ),
+      )
+    }
+
+    // الحساب المعطّل تلقائياً يتم استثناؤه، ويبقى الحسابان المفعّلان
+    assertEquals(2, queued.size)
+    assertTrue(queued[0].previewMessage.contains("5,850"))
+    assertTrue(queued[1].previewMessage.contains("7,225"))
+
+    val queueInitial = com.example.viewmodel.BatchNotificationQueueState(items = queued)
+    assertEquals(0, queueInitial.nextPendingIndex)
+    assertEquals(2, queueInitial.pendingCount)
+    assertEquals(false, queueInitial.isCompleted)
+
+    val queueAfterFirst = queueInitial.copy(
+      items = queueInitial.items.mapIndexed { idx, item ->
+        if (idx == 0) item.copy(status = com.example.viewmodel.BatchDispatchStatus.DISPATCHED) else item
+      }
+    )
+    assertEquals(1, queueAfterFirst.nextPendingIndex)
+    assertEquals(1, queueAfterFirst.dispatchedCount)
+    assertEquals(1, queueAfterFirst.pendingCount)
+
+    val queueCompleted = queueAfterFirst.copy(
+      items = queueAfterFirst.items.mapIndexed { idx, item ->
+        if (idx == 1) item.copy(status = com.example.viewmodel.BatchDispatchStatus.DISPATCHED) else item
+      }
+    )
+    assertEquals(null, queueCompleted.nextPendingIndex)
+    assertEquals(2, queueCompleted.dispatchedCount)
+    assertEquals(true, queueCompleted.isCompleted)
+
+    assertEquals("967776050808", MessageDispatcher.normalizeWhatsAppPhone("776050808"))
+    assertEquals("967776050808", MessageDispatcher.normalizeWhatsAppPhone("00967776050808"))
+    assertEquals("967776050808", MessageDispatcher.normalizeWhatsAppPhone("+967 776-050-808"))
+  }
 }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -44,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +65,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.PdfReportSection
 import com.example.model.AccountSummary
+import com.example.model.AutoMessageChannel
 import com.example.model.TransactionType
 import com.example.ui.theme.CreditContainer
 import com.example.ui.theme.CreditGreen
@@ -82,6 +85,9 @@ fun PdfImportReviewDialog(
   creditLabel: String,
   debitLabel: String,
   currencyName: String,
+  autoNotifyChannel: AutoMessageChannel? = null,
+  sendAutoNotifications: Boolean = true,
+  onToggleSendAutoNotifications: (Boolean) -> Unit = {},
   onCollectorPhraseChange: (String) -> Unit,
   onToggleSelected: (itemId: Int, selected: Boolean) -> Unit,
   onToggleCreateAccount: (itemId: Int, createNew: Boolean) -> Unit,
@@ -282,6 +288,63 @@ fun PdfImportReviewDialog(
             .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (autoNotifyChannel != null && sendAutoNotifications) {
+              CreditContainer.copy(alpha = 0.7f)
+            } else {
+              ModawenBlueContainer.copy(alpha = 0.45f)
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("pdf_auto_notify_banner"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.NotificationsActive,
+                  contentDescription = null,
+                  tint = if (autoNotifyChannel != null && sendAutoNotifications) {
+                    CreditGreen
+                  } else {
+                    ModawenBlue
+                  },
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = when {
+                    autoNotifyChannel == null ->
+                      "الإرسال التلقائي معطّل في إعدادات الرسائل"
+                    sendAutoNotifications ->
+                      "إرسال تلقائي بعد التقييد: ${autoNotifyChannel.labelAr}"
+                    else ->
+                      "تم إيقاف الإرسال التلقائي لهذه الدفعة"
+                  },
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              if (autoNotifyChannel != null) {
+                Switch(
+                  checked = sendAutoNotifications,
+                  onCheckedChange = onToggleSendAutoNotifications,
+                  enabled = !session.isPosting,
+                  modifier = Modifier.testTag("pdf_auto_notify_toggle"),
+                )
+              }
+            }
+          }
+
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

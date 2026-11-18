@@ -126,16 +126,24 @@ object MessageDispatcher {
     phoneNumber: String = "",
     preference: WhatsAppPreference = WhatsAppPreference.STANDARD,
   ) {
-    val cleanPhone = phoneNumber.filter { it.isDigit() }
-    val targetPackage = when (preference) {
+    val normalizedPhone = normalizeWhatsAppPhone(phoneNumber)
+    val preferredPackage = when (preference) {
       WhatsAppPreference.STANDARD -> "com.whatsapp"
       WhatsAppPreference.BUSINESS -> "com.whatsapp.w4b"
     }
+    val alternatePackage = when (preference) {
+      WhatsAppPreference.STANDARD -> "com.whatsapp.w4b"
+      WhatsAppPreference.BUSINESS -> "com.whatsapp"
+    }
+    val targetPackage = when {
+      isAppInstalled(context, preferredPackage) -> preferredPackage
+      isAppInstalled(context, alternatePackage) -> alternatePackage
+      else -> null
+    }
 
-    val isPackageInstalled = isAppInstalled(context, targetPackage)
-    if (isPackageInstalled && cleanPhone.isNotEmpty()) {
+    if (targetPackage != null && normalizedPhone.isNotEmpty()) {
       val encodedMsg = URLEncoder.encode(message, "UTF-8")
-      val waUri = "https://api.whatsapp.com/send?phone=$cleanPhone&text=$encodedMsg".toUri()
+      val waUri = "https://api.whatsapp.com/send?phone=$normalizedPhone&text=$encodedMsg".toUri()
       val intent = Intent(Intent.ACTION_VIEW, waUri).apply {
         setPackage(targetPackage)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -149,7 +157,7 @@ object MessageDispatcher {
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
       type = "text/plain"
       putExtra(Intent.EXTRA_TEXT, message)
-      if (isPackageInstalled) {
+      if (targetPackage != null) {
         setPackage(targetPackage)
       }
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -167,6 +175,17 @@ object MessageDispatcher {
       ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
       context.startActivity(fallback)
     }
+  }
+
+  internal fun normalizeWhatsAppPhone(phoneNumber: String): String {
+    var digits = phoneNumber.filter { it.isDigit() }
+    if (digits.startsWith("00")) {
+      digits = digits.drop(2)
+    }
+    if (digits.length == 9 && digits.startsWith("7")) {
+      digits = "967$digits"
+    }
+    return digits
   }
 
   fun sendViaSms(
