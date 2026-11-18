@@ -7,6 +7,9 @@ import android.os.Build
 import androidx.core.net.toUri
 import com.example.model.AccountSummary
 import com.example.model.AppSettingsEntity
+import com.example.model.AutoMessageAccountMode
+import com.example.model.AutoMessageChannel
+import com.example.model.AutoMessageRuleEntity
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
 import com.example.model.WhatsAppPreference
@@ -22,6 +25,64 @@ import kotlin.math.abs
  * باستخدام نصوص الإشعارات الافتراضية المخصصة في AppSettingsEntity.
  */
 object MessageDispatcher {
+
+  fun resolveAutoDispatchChannel(
+    accountMode: AutoMessageAccountMode,
+    globalRule: AutoMessageRuleEntity?,
+  ): AutoMessageChannel? {
+    if (accountMode == AutoMessageAccountMode.ALWAYS_DISABLED) return null
+    val rule = globalRule ?: AutoMessageRuleEntity()
+    if (!rule.isEnabled && accountMode != AutoMessageAccountMode.ALWAYS_ENABLED) return null
+    return when (rule.channel) {
+      AutoMessageChannel.NONE -> {
+        if (accountMode == AutoMessageAccountMode.ALWAYS_ENABLED) {
+          AutoMessageChannel.WHATSAPP_WITH_DETAILS
+        } else {
+          null
+        }
+      }
+      else -> rule.channel
+    }
+  }
+
+  fun dispatchBalanceNotification(
+    context: Context,
+    account: AccountSummary,
+    settings: AppSettingsEntity,
+    latestTransaction: TransactionEntity?,
+    channel: AutoMessageChannel,
+  ): Boolean {
+    if (channel == AutoMessageChannel.NONE) return false
+    val includeDetails = channel == AutoMessageChannel.SMS_WITH_DETAILS ||
+      channel == AutoMessageChannel.WHATSAPP_WITH_DETAILS
+    val message = formatBalanceNotification(
+      account = account,
+      settings = settings,
+      latestTransaction = latestTransaction,
+      includeDetails = includeDetails,
+    )
+    when (channel) {
+      AutoMessageChannel.SMS_BALANCE,
+      AutoMessageChannel.SMS_WITH_DETAILS -> {
+        sendViaSms(
+          context = context,
+          message = message,
+          phoneNumber = account.phoneNumber,
+        )
+      }
+      AutoMessageChannel.WHATSAPP_BALANCE,
+      AutoMessageChannel.WHATSAPP_WITH_DETAILS -> {
+        sendViaWhatsApp(
+          context = context,
+          message = message,
+          phoneNumber = account.phoneNumber,
+          preference = settings.whatsappPreference,
+        )
+      }
+      AutoMessageChannel.NONE -> return false
+    }
+    return true
+  }
 
   fun formatBalanceNotification(
     account: AccountSummary,

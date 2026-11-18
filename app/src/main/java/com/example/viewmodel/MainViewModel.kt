@@ -12,9 +12,11 @@ import com.example.data.BackupFileEntry
 import com.example.data.DatabaseBackupManager
 import com.example.data.MessageDispatcher
 import com.example.data.ModawenDatabase
+import com.example.data.PdfReportSection
 import com.example.data.ReportExportFormat
 import com.example.data.ReportExporter
 import com.example.data.ReportRequest
+import com.example.data.SmartPdfReportParser
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.CurrencyRepository
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -64,6 +67,31 @@ enum class AccountSortOrder(val labelAr: String) {
   HIGHEST_CREDIT("الأعلى رصيداً (له)"),
   ALPHABETICAL("الترتيب الأبجدي"),
 }
+
+data class PdfImportReviewItem(
+  val id: Int,
+  val shopName: String,
+  val amount: Double,
+  val cardDetails: String,
+  val formattedDetails: String,
+  val transactionType: TransactionType,
+  val section: PdfReportSection,
+  val matchedAccountId: Long? = null,
+  val matchedAccountName: String? = null,
+  val isExactMatch: Boolean = false,
+  val createNewAccountIfMissing: Boolean = false,
+  val isSelected: Boolean = false,
+  val isPotentialDuplicate: Boolean = false,
+)
+
+data class PdfImportSession(
+  val reportTitle: String,
+  val reportDateString: String?,
+  val reportTimestamp: Long,
+  val collectorPhrase: String = SmartPdfReportParser.DEFAULT_COLLECTOR_PHRASE,
+  val items: List<PdfImportReviewItem> = emptyList(),
+  val isPosting: Boolean = false,
+)
 
 data class MainUiData(
   val categories: List<CategoryWithCount> = emptyList(),
@@ -105,6 +133,12 @@ class MainViewModel(
 
   private val _restorePoints = MutableStateFlow<List<BackupFileEntry>>(emptyList())
   val restorePoints: StateFlow<List<BackupFileEntry>> = _restorePoints.asStateFlow()
+
+  private val _pdfImportSession = MutableStateFlow<PdfImportSession?>(null)
+  val pdfImportSession: StateFlow<PdfImportSession?> = _pdfImportSession.asStateFlow()
+
+  private val _isParsingPdf = MutableStateFlow(false)
+  val isParsingPdf: StateFlow<Boolean> = _isParsingPdf.asStateFlow()
 
   private data class FilterParams(
     val categoryId: Long?,
@@ -265,20 +299,57 @@ class MainViewModel(
     details: String,
     timestamp: Long = System.currentTimeMillis(),
     attachmentUri: String? = null,
+    context: Context? = null,
+    sendAutoNotification: Boolean = true,
   ) {
     if (amount <= 0.0) return
+    val snapshot = (uiState.value as? UiState.Success)?.data
     viewModelScope.launch {
-      transactionRepository.insertTransaction(
-        TransactionEntity(
-          accountId = accountId,
-          currencyId = currencyId,
-          amount = amount,
-          type = type,
-          timestamp = timestamp,
-          details = details.trim(),
-          attachmentUri = attachmentUri,
-        )
+      val newTx = TransactionEntity(
+        accountId = accountId,
+        currencyId = currencyId,
+        amount = amount,
+        type = type,
+        timestamp = timestamp,
+        details = details.trim(),
+        attachmentUri = attachmentUri,
       )
+      val insertedId = transactionRepository.insertTransaction(newTx)
+      val savedTx = newTx.copy(id = insertedId)
+
+      val settings = snapshot?.appSettings ?: settingsRepository.appSettings.first()
+      if (context != null) {
+        AppSecurityManager.playNotificationSoundIfEnabled(context, settings.enableNotificationSound)
+      }
+
+      if (context != null && sendAutoNotification) {
+        val accountEntity = withContext(Dispatchers.IO) {
+          accountRepository.getAccountById(accountId).first()
+        }
+        val globalRule = snapshot?.globalAutoRule
+          ?: settingsRepository.globalAutoMessageRule.first()
+        val channel = accountEntity?.let {
+          MessageDispatcher.resolveAutoDispatchChannel(it.autoMessageMode, globalRule)
+        }
+        if (channel != null) {
+          val freshSummary = withContext(Dispatchers.IO) {
+            accountRepository.getAccountSummaryById(
+              accountId = accountId,
+              currencyId = currencyId,
+            ).first() ?: accountRepository.getAccountSummaryById(accountId, null).first()
+          }
+          if (freshSummary != null) {
+            MessageDispatcher.dispatchBalanceNotification(
+              context = context,
+              account = freshSummary,
+              settings = settings,
+              latestTransaction = savedTx,
+              channel = channel,
+            )
+          }
+        }
+      }
+
       _statusMessage.value = "تم حفظ العملية بنجاح"
     }
   }
@@ -631,6 +702,257 @@ class MainViewModel(
         _statusMessage.value = "تعذر الحفظ على جوجل درايف: ${err.localizedMessage ?: "خطأ"}"
       }
     }
+  }
+
+  fun importPdfReport(context: Context, uri: Uri) {
+    if (_isParsingPdf.value) return
+    _isParsingPdf.value = true
+    viewModelScope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          val parsed = SmartPdfReportParser.parseFromUri(
+            context = context,
+            uri = uri,
+            collectorPhrase = SmartPdfReportParser.DEFAULT_COLLECTOR_PHRASE,
+          )
+          val accounts = accountRepository.getAllAccountsList()
+          val dayStart = startOfDay(parsed.reportDateMillis)
+          val dayEnd = endOfDay(parsed.reportDateMillis)
+          val existingSameDay = transactionRepository.getTransactionsBetween(dayStart, dayEnd)
+          val hasDistributionPage = parsed.entries.any { it.section == PdfReportSection.DISTRIBUTION }
+
+          val reviewItems = parsed.entries.mapIndexed { index, entry ->
+            val match = SmartPdfReportParser.matchAccount(entry.shopName, accounts)
+            val isDistributionEntry = entry.section == PdfReportSection.DISTRIBUTION || !hasDistributionPage
+            val isDuplicate = match != null && existingSameDay.any { tx ->
+              tx.accountId == match.account.id &&
+                kotlin.math.abs(tx.amount - entry.amount) < 0.01 &&
+                tx.details == entry.formattedDetails
+            }
+            PdfImportReviewItem(
+              id = index,
+              shopName = entry.shopName,
+              amount = entry.amount,
+              cardDetails = entry.cardDetails,
+              formattedDetails = entry.formattedDetails,
+              transactionType = entry.transactionType,
+              section = entry.section,
+              matchedAccountId = match?.account?.id,
+              matchedAccountName = match?.account?.name,
+              isExactMatch = match?.isExactMatch == true,
+              createNewAccountIfMissing = false,
+              isSelected = isDistributionEntry && match != null && !isDuplicate,
+              isPotentialDuplicate = isDuplicate,
+            )
+          }
+
+          PdfImportSession(
+            reportTitle = parsed.reportTitle,
+            reportDateString = parsed.reportDateString,
+            reportTimestamp = parsed.reportDateMillis,
+            collectorPhrase = SmartPdfReportParser.DEFAULT_COLLECTOR_PHRASE,
+            items = reviewItems,
+          )
+        }
+      }.onSuccess { session ->
+        _isParsingPdf.value = false
+        if (session.items.isEmpty()) {
+          _statusMessage.value = "لم يتم العثور على قيود صالحة داخل ملف الـ PDF"
+        } else {
+          _pdfImportSession.value = session
+        }
+      }.onFailure { err ->
+        _isParsingPdf.value = false
+        _statusMessage.value = "تعذر تحليل ملف الـ PDF: ${err.localizedMessage ?: "خطأ غير متوقع"}"
+      }
+    }
+  }
+
+  fun updatePdfImportCollectorPhrase(phrase: String) {
+    val current = _pdfImportSession.value ?: return
+    val updatedItems = current.items.map { item ->
+      item.copy(
+        formattedDetails = SmartPdfReportParser.formatAutoDetails(
+          cardDetails = item.cardDetails,
+          collectorPhrase = phrase,
+        )
+      )
+    }
+    _pdfImportSession.value = current.copy(collectorPhrase = phrase, items = updatedItems)
+  }
+
+  fun togglePdfItemSelected(itemId: Int, selected: Boolean) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) item.copy(isSelected = selected) else item
+      }
+    )
+  }
+
+  fun togglePdfItemCreateAccount(itemId: Int, createNew: Boolean) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) {
+          item.copy(
+            createNewAccountIfMissing = createNew,
+            isSelected = if (createNew) true else item.isSelected,
+          )
+        } else {
+          item
+        }
+      }
+    )
+  }
+
+  fun assignPdfItemAccount(itemId: Int, accountId: Long, accountName: String) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) {
+          item.copy(
+            matchedAccountId = accountId,
+            matchedAccountName = accountName,
+            isExactMatch = true,
+            createNewAccountIfMissing = false,
+            isSelected = true,
+          )
+        } else {
+          item
+        }
+      }
+    )
+  }
+
+  fun togglePdfItemType(itemId: Int, type: TransactionType) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) item.copy(transactionType = type) else item
+      }
+    )
+  }
+
+  fun updatePdfItemDetails(itemId: Int, details: String) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) item.copy(formattedDetails = details) else item
+      }
+    )
+  }
+
+  fun updatePdfItemAmount(itemId: Int, amount: Double) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        if (item.id == itemId) item.copy(amount = amount) else item
+      }
+    )
+  }
+
+  fun dismissPdfImportSession() {
+    _pdfImportSession.value = null
+  }
+
+  fun confirmPdfAutoPosting(context: Context) {
+    val session = _pdfImportSession.value ?: return
+    if (session.isPosting) return
+    val uiData = (uiState.value as? UiState.Success)?.data
+    val defaultCurrencyId = uiData?.selectedCurrencyId
+      ?: uiData?.appSettings?.defaultCurrencyId
+      ?: uiData?.currencies?.firstOrNull { it.currency.isDefault }?.currency?.id
+      ?: uiData?.currencies?.firstOrNull()?.currency?.id
+      ?: 1L
+    val defaultCategoryId = uiData?.selectedCategoryId
+      ?: uiData?.categories?.firstOrNull { it.category.isEnabled }?.category?.id
+      ?: 1L
+
+    val selectedItems = session.items.filter {
+      it.isSelected && it.amount > 0.0 && (it.matchedAccountId != null || it.createNewAccountIfMissing)
+    }
+    if (selectedItems.isEmpty()) {
+      _statusMessage.value = "يرجى تحديد عملية واحدة مرتبطة بحساب على الأقل"
+      return
+    }
+
+    _pdfImportSession.value = session.copy(isPosting = true)
+    viewModelScope.launch {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          val allAccounts = accountRepository.getAllAccountsList().associateBy { it.id }.toMutableMap()
+          val createdByShopKey = mutableMapOf<String, Long>()
+          val toInsert = mutableListOf<TransactionEntity>()
+
+          for (item in selectedItems) {
+            val targetAccountId = when {
+              item.matchedAccountId != null -> item.matchedAccountId
+              item.createNewAccountIfMissing -> {
+                val shopKey = SmartPdfReportParser.normalizeArabicName(item.shopName)
+                createdByShopKey[shopKey] ?: run {
+                  val newId = accountRepository.insertAccount(
+                    AccountEntity(
+                      name = item.shopName.trim(),
+                      categoryId = defaultCategoryId,
+                      currencyId = defaultCurrencyId,
+                    )
+                  )
+                  allAccounts[newId] = AccountEntity(
+                    id = newId,
+                    name = item.shopName.trim(),
+                    categoryId = defaultCategoryId,
+                    currencyId = defaultCurrencyId,
+                  )
+                  createdByShopKey[shopKey] = newId
+                  newId
+                }
+              }
+              else -> null
+            } ?: continue
+
+            val accountCurrencyId = allAccounts[targetAccountId]?.currencyId ?: defaultCurrencyId
+            toInsert += TransactionEntity(
+              accountId = targetAccountId,
+              currencyId = accountCurrencyId,
+              amount = item.amount,
+              type = item.transactionType,
+              timestamp = session.reportTimestamp,
+              details = item.formattedDetails.trim(),
+            )
+          }
+          transactionRepository.insertTransactionsBatch(toInsert)
+        }
+      }.onSuccess { insertedCount ->
+        _pdfImportSession.value = null
+        val soundOn = (uiState.value as? UiState.Success)?.data?.appSettings?.enableNotificationSound == true
+        AppSecurityManager.playNotificationSoundIfEnabled(context, soundOn)
+        _statusMessage.value = "تم التقييد التلقائي لـ $insertedCount عملية بنجاح"
+      }.onFailure { err ->
+        _pdfImportSession.value = session.copy(isPosting = false)
+        _statusMessage.value = "تعذر حفظ القيود المستوردة: ${err.localizedMessage ?: "خطأ"}"
+      }
+    }
+  }
+
+  private fun startOfDay(millis: Long): Long {
+    return java.util.Calendar.getInstance().apply {
+      timeInMillis = millis
+      set(java.util.Calendar.HOUR_OF_DAY, 0)
+      set(java.util.Calendar.MINUTE, 0)
+      set(java.util.Calendar.SECOND, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+  }
+
+  private fun endOfDay(millis: Long): Long {
+    return java.util.Calendar.getInstance().apply {
+      timeInMillis = millis
+      set(java.util.Calendar.HOUR_OF_DAY, 23)
+      set(java.util.Calendar.MINUTE, 59)
+      set(java.util.Calendar.SECOND, 59)
+      set(java.util.Calendar.MILLISECOND, 999)
+    }.timeInMillis
   }
 
   fun clearStatusMessage() {

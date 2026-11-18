@@ -94,6 +94,20 @@ class TransactionRepository(
     return id
   }
 
+  suspend fun insertTransactionsBatch(transactions: List<TransactionEntity>): Int {
+    if (transactions.isEmpty()) return 0
+    val ids = transactionDao.insertTransactions(transactions)
+    val now = System.currentTimeMillis()
+    transactions.map { it.accountId }.distinct().forEach { accountId ->
+      accountDao.touchAccount(accountId, now)
+    }
+    return ids.size
+  }
+
+  suspend fun getTransactionsBetween(startTimestamp: Long, endTimestamp: Long): List<TransactionEntity> {
+    return transactionDao.getTransactionsBetween(startTimestamp, endTimestamp)
+  }
+
   suspend fun updateTransaction(transaction: TransactionEntity) {
     transactionDao.updateTransaction(transaction)
     accountDao.touchAccount(transaction.accountId)

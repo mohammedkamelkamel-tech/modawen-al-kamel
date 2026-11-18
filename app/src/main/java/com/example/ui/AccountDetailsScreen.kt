@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.MessageDispatcher
 import com.example.model.AccountEntity
 import com.example.model.AccountSummary
 import com.example.model.CurrencyEntity
@@ -325,6 +326,10 @@ fun AccountDetailsScreen(
           )
 
           if (showAddTransactionDialog) {
+            val resolvedAutoChannel = MessageDispatcher.resolveAutoDispatchChannel(
+              accountMode = data.accountEntity.autoMessageMode,
+              globalRule = data.globalAutoRule,
+            )
             TransactionFormDialog(
               accountName = data.accountSummary.name,
               currencies = data.currencies,
@@ -333,13 +338,30 @@ fun AccountDetailsScreen(
               debitLabel = data.appSettings.debitLabel,
               defaultType = data.appSettings.defaultTransactionType,
               showAmountInWords = data.appSettings.showAmountInWords,
+              autoNotifyChannel = resolvedAutoChannel,
               onDismiss = { showAddTransactionDialog = false },
               onSaveAndExit = { curId, amount, type, timestamp, details, attachmentUri ->
-                viewModel.addTransaction(curId, amount, type, timestamp, details, attachmentUri)
+                viewModel.addTransaction(
+                  currencyId = curId,
+                  amount = amount,
+                  type = type,
+                  timestamp = timestamp,
+                  details = details,
+                  attachmentUri = attachmentUri,
+                  context = context,
+                )
                 showAddTransactionDialog = false
               },
               onSaveAndAddAnother = { curId, amount, type, timestamp, details, attachmentUri ->
-                viewModel.addTransaction(curId, amount, type, timestamp, details, attachmentUri)
+                viewModel.addTransaction(
+                  currencyId = curId,
+                  amount = amount,
+                  type = type,
+                  timestamp = timestamp,
+                  details = details,
+                  attachmentUri = attachmentUri,
+                  context = context,
+                )
               },
             )
           }

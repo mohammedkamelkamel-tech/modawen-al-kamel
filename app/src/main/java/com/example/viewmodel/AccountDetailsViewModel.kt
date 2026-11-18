@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppSecurityManager
 import com.example.data.MessageDispatcher
 import com.example.data.ReportExportFormat
 import com.example.data.ReportExporter
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -182,20 +184,56 @@ class AccountDetailsViewModel(
     timestamp: Long,
     details: String,
     attachmentUri: String?,
+    context: Context? = null,
+    sendAutoNotification: Boolean = true,
   ) {
     if (amount <= 0.0) return
+    val snapshot = (uiState.value as? UiState.Success)?.data
     viewModelScope.launch {
-      transactionRepository.insertTransaction(
-        TransactionEntity(
-          accountId = accountId,
-          currencyId = currencyId,
-          amount = amount,
-          type = type,
-          timestamp = timestamp,
-          details = details.trim(),
-          attachmentUri = attachmentUri,
-        )
+      val newTx = TransactionEntity(
+        accountId = accountId,
+        currencyId = currencyId,
+        amount = amount,
+        type = type,
+        timestamp = timestamp,
+        details = details.trim(),
+        attachmentUri = attachmentUri,
       )
+      val insertedId = transactionRepository.insertTransaction(newTx)
+      val savedTx = newTx.copy(id = insertedId)
+
+      val settings = snapshot?.appSettings ?: settingsRepository.appSettings.first()
+      if (context != null) {
+        AppSecurityManager.playNotificationSoundIfEnabled(context, settings.enableNotificationSound)
+      }
+
+      if (context != null && sendAutoNotification) {
+        val accountEntity = snapshot?.accountEntity
+          ?: accountRepository.getAccountById(accountId).first()
+        val globalRule = snapshot?.globalAutoRule
+          ?: settingsRepository.globalAutoMessageRule.first()
+        val channel = accountEntity?.let {
+          MessageDispatcher.resolveAutoDispatchChannel(it.autoMessageMode, globalRule)
+        }
+        if (channel != null) {
+          val freshSummary = withContext(Dispatchers.IO) {
+            accountRepository.getAccountSummaryById(
+              accountId = accountId,
+              currencyId = currencyId,
+            ).first() ?: accountRepository.getAccountSummaryById(accountId, null).first()
+          }
+          if (freshSummary != null) {
+            MessageDispatcher.dispatchBalanceNotification(
+              context = context,
+              account = freshSummary,
+              settings = settings,
+              latestTransaction = savedTx,
+              channel = channel,
+            )
+          }
+        }
+      }
+
       _statusMessage.value = "تم إضافة العملية بنجاح"
     }
   }
@@ -281,31 +319,16 @@ class AccountDetailsViewModel(
 
   fun sendBalanceNotification(context: Context) {
     val data = (uiState.value as? UiState.Success)?.data ?: return
-    val channel = data.globalAutoRule?.channel ?: AutoMessageChannel.WHATSAPP_WITH_DETAILS
-    val includeDetails = channel == AutoMessageChannel.SMS_WITH_DETAILS ||
-      channel == AutoMessageChannel.WHATSAPP_WITH_DETAILS ||
-      channel == AutoMessageChannel.NONE
+    val channel = data.globalAutoRule?.channel?.takeIf { it != AutoMessageChannel.NONE }
+      ?: AutoMessageChannel.WHATSAPP_WITH_DETAILS
     val latestTx = data.transactions.firstOrNull()?.transaction
-    val message = MessageDispatcher.formatBalanceNotification(
+    MessageDispatcher.dispatchBalanceNotification(
+      context = context,
       account = data.accountSummary,
       settings = data.appSettings,
       latestTransaction = latestTx,
-      includeDetails = includeDetails,
+      channel = channel,
     )
-    if (channel == AutoMessageChannel.SMS_BALANCE || channel == AutoMessageChannel.SMS_WITH_DETAILS) {
-      MessageDispatcher.sendViaSms(
-        context = context,
-        message = message,
-        phoneNumber = data.accountSummary.phoneNumber,
-      )
-    } else {
-      MessageDispatcher.sendViaWhatsApp(
-        context = context,
-        message = message,
-        phoneNumber = data.accountSummary.phoneNumber,
-        preference = data.appSettings.whatsappPreference,
-      )
-    }
   }
 
   fun exportAccountStatement(

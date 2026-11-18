@@ -69,6 +69,10 @@ class AccountRepository(private val accountDao: AccountDao) {
     accountDao.updateAccountAutoMessageMode(accountId = accountId, mode = mode)
   }
 
+  suspend fun getAllAccountsList(): List<AccountEntity> {
+    return accountDao.getAllAccountsList()
+  }
+
   suspend fun deleteAccount(account: AccountEntity) {
     accountDao.deleteAccount(account)
   }

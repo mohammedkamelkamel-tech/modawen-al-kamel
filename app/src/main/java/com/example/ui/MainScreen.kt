@@ -1,6 +1,9 @@
 package com.example.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -87,11 +91,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.ModawenApplication
 import com.example.R
 import com.example.data.AutoBackupScheduler
+import com.example.data.MessageDispatcher
 import com.example.model.AccountSummary
+import com.example.model.AutoMessageAccountMode
 import com.example.model.LedgerTotals
 import com.example.ui.components.AddAccountDialog
 import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.ModawenDrawerSheet
+import com.example.ui.components.PdfImportReviewDialog
 import com.example.ui.components.ReportsDialog
 import com.example.ui.components.TransactionFormDialog
 import com.example.ui.theme.CreditContainer
@@ -307,11 +314,21 @@ private fun AccountsDashboardScaffold(
   viewModel: MainViewModel,
 ) {
   val context = LocalContext.current
+  val pdfImportSession by viewModel.pdfImportSession.collectAsStateWithLifecycle()
+  val isParsingPdf by viewModel.isParsingPdf.collectAsStateWithLifecycle()
   var isSearchVisible by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showReportsDialog by remember { mutableStateOf(false) }
   var showAddAccountDialog by remember { mutableStateOf(false) }
   var selectedAccountForTx by remember { mutableStateOf<AccountSummary?>(null) }
+
+  val pdfPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri: Uri? ->
+    if (uri != null) {
+      viewModel.importPdfReport(context, uri)
+    }
+  }
 
   val selectedCategoryName = data.categories.firstOrNull {
     it.category.id == data.selectedCategoryId
@@ -370,6 +387,16 @@ private fun AccountsDashboardScaffold(
           }
 
           IconButton(
+            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+            modifier = Modifier.testTag("import_pdf_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.FileOpen,
+              contentDescription = stringResource(R.string.import_pdf_desc),
+            )
+          }
+
+          IconButton(
             onClick = { showReportsDialog = true },
             modifier = Modifier.testTag("quick_export_button"),
           ) {
@@ -393,6 +420,13 @@ private fun AccountsDashboardScaffold(
               expanded = showOverflowMenu,
               onDismissRequest = { showOverflowMenu = false },
             ) {
+              DropdownMenuItem(
+                text = { Text(stringResource(R.string.import_pdf_menu_label), fontWeight = FontWeight.SemiBold) },
+                onClick = {
+                  showOverflowMenu = false
+                  pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                },
+              )
               AccountSortOrder.entries.forEach { order ->
                 DropdownMenuItem(
                   text = {
@@ -646,6 +680,10 @@ private fun AccountsDashboardScaffold(
   }
 
   selectedAccountForTx?.let { account ->
+    val resolvedAutoChannel = MessageDispatcher.resolveAutoDispatchChannel(
+      accountMode = AutoMessageAccountMode.GLOBAL_DEFAULT,
+      globalRule = data.globalAutoRule,
+    )
     TransactionFormDialog(
       accountName = account.name,
       currencies = data.currencies.map { it.currency },
@@ -654,6 +692,7 @@ private fun AccountsDashboardScaffold(
       debitLabel = data.appSettings.debitLabel,
       defaultType = data.appSettings.defaultTransactionType,
       showAmountInWords = data.appSettings.showAmountInWords,
+      autoNotifyChannel = resolvedAutoChannel,
       onDismiss = { selectedAccountForTx = null },
       onSaveAndExit = { curId, amount, type, timestamp, details, attachmentUri ->
         viewModel.addTransaction(
@@ -664,6 +703,7 @@ private fun AccountsDashboardScaffold(
           details = details,
           timestamp = timestamp,
           attachmentUri = attachmentUri,
+          context = context,
         )
         selectedAccountForTx = null
       },
@@ -676,8 +716,55 @@ private fun AccountsDashboardScaffold(
           details = details,
           timestamp = timestamp,
           attachmentUri = attachmentUri,
+          context = context,
         )
       },
+    )
+  }
+
+  if (isParsingPdf) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(Color.Black.copy(alpha = 0.35f)),
+      contentAlignment = Alignment.Center,
+    ) {
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp,
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          CircularProgressIndicator(modifier = Modifier.size(24.dp), color = ModawenBlue)
+          Text(
+            text = "جاري تحليل تقرير الـ PDF ومطابقة الحسابات…",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+      }
+    }
+  }
+
+  pdfImportSession?.let { session ->
+    PdfImportReviewDialog(
+      session = session,
+      availableAccounts = data.accounts,
+      creditLabel = data.appSettings.creditLabel,
+      debitLabel = data.appSettings.debitLabel,
+      currencyName = selectedCurrencyName,
+      onCollectorPhraseChange = viewModel::updatePdfImportCollectorPhrase,
+      onToggleSelected = viewModel::togglePdfItemSelected,
+      onToggleCreateAccount = viewModel::togglePdfItemCreateAccount,
+      onAssignAccount = viewModel::assignPdfItemAccount,
+      onToggleType = viewModel::togglePdfItemType,
+      onUpdateDetails = viewModel::updatePdfItemDetails,
+      onConfirmAutoPost = { viewModel.confirmPdfAutoPosting(context) },
+      onDismiss = viewModel::dismissPdfImportSession,
     )
   }
 }

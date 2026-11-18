@@ -16,6 +16,8 @@
     <string name="transactions_count_desc">عدد العمليات</string>
     <string name="account_status_desc">حالة رصيد الحساب</string>
     <string name="open_drawer_desc">فتح القائمة الجانبية</string>
+    <string name="import_pdf_desc">استيراد تقرير PDF للتقييد التلقائي</string>
+    <string name="import_pdf_menu_label">استيراد تقرير PDF ذكي</string>
     <string name="export_reports_desc">إصدار تقارير PDF أو Excel</string>
     <string name="more_options_desc">المزيد من الخيارات</string>
     <string name="navigate_back_desc">رجوع</string>

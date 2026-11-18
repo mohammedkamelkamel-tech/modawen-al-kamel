@@ -130,6 +130,12 @@ interface TransactionDao {
   @Insert(onConflict = OnConflictStrategy.ABORT)
   suspend fun insertTransaction(transaction: TransactionEntity): Long
 
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertTransactions(transactions: List<TransactionEntity>): List<Long>
+
+  @Query("SELECT * FROM transactions WHERE isArchived = 0 AND timestamp BETWEEN :startTimestamp AND :endTimestamp")
+  suspend fun getTransactionsBetween(startTimestamp: Long, endTimestamp: Long): List<TransactionEntity>
+
   @Update
   suspend fun updateTransaction(transaction: TransactionEntity)
 

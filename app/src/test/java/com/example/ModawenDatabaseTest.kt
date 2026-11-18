@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.MessageDispatcher
 import com.example.data.ModawenDatabase
+import com.example.data.PdfReportSection
+import com.example.data.SmartPdfReportParser
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.CurrencyRepository
@@ -178,5 +180,222 @@ class ModawenDatabaseTest {
     assertEquals(2, hour)
     assertEquals(30, minute)
     assertEquals("02:30:00", com.example.data.AutoBackupScheduler.formatTime(hour, minute))
+  }
+
+  @Test
+  fun testSmartPdfParsingMatchingAndAutoPosting() = runTest {
+    val catId = db.categoryDao().insertCategory(CategoryEntity(name = "عام"))
+    val curId = db.currencyDao().insertCurrency(CurrencyEntity(name = "ريال", isDefault = true))
+
+    val raimiId = accountRepository.insertAccount(
+      AccountEntity(name = "الريمي", categoryId = catId, currencyId = curId)
+    )
+    val habishiId = accountRepository.insertAccount(
+      AccountEntity(name = "إبراهيم حبيشي", categoryId = catId, currencyId = curId)
+    )
+    val wasabiId = accountRepository.insertAccount(
+      AccountEntity(name = "عبدة وصابي", categoryId = catId, currencyId = curId)
+    )
+    val madeenId = accountRepository.insertAccount(
+      AccountEntity(name = "مدين", categoryId = catId, currencyId = curId)
+    )
+
+    val page1 = """
+      الكامل للتوزيع والتحصيل
+      الصفحة الأولى: تقرير التحصيل
+      التاريخ: 2026-11-17
+      الوقت: PM 11:49
+      محمد وصابي
+      7,000 ريال
+      البركة
+      6,000 ريال
+      بقالة فروة
+      2,000 ريال
+      إجمالي التحصيل الفعلي: 15,000 ريال
+    """.trimIndent()
+
+    val page2 = """
+      الكامل للتوزيع والتحصيل
+      الصفحة الثانية: تفاصيل التوزيع
+      التاريخ: 2026-11-17
+      الوقت: PM 11:49
+      ترتيب الأعداد: 500 - 250 - 200 - 100 ريال
+      تفاصيل التوزيع (عدد الكروت)
+      الريمي
+      0-0-0-13
+      عبدة وصابي
+      100-0-0-0
+      ابراهيم حبيشي
+      10-5-0-0
+      مدين
+      40-15-5-0
+    """.trimIndent()
+
+    val page3 = """
+      الكامل للتوزيع والتحصيل
+      الصفحة الثالثة: قيمة التوزيع لكل محل
+      التاريخ: 2026-11-17
+      الوقت: PM 11:49
+      الريمي
+      5,850 ريال
+      0 - 0 - 0 - 13
+      عبدة وصابي
+      8,500 ريال
+      100 - 0 - 0 - 0
+      ابراهيم حبيشي
+      1,750 ريال
+      10 - 5 - 0 - 0
+      مدين
+      7,225 ريال
+      40 - 15 - 5 - 0
+      إجمالي قيمة التوزيع لجميع المحلات: 23,325 ريال
+    """.trimIndent()
+
+    val parsed = SmartPdfReportParser.parseExtractedPages(listOf(page1, page2, page3))
+    assertEquals("2026-11-17", parsed.reportDateString)
+    val distEntries = parsed.entries.filter { it.section == PdfReportSection.DISTRIBUTION }
+    assertEquals(4, distEntries.size)
+
+    val raimiEntry = distEntries.first { it.shopName == "الريمي" }
+    assertEquals(5850.0, raimiEntry.amount, 0.001)
+    assertEquals("0 - 0 - 0 - 13 بيد محمد ثابت", raimiEntry.formattedDetails)
+    assertEquals(TransactionType.DEBIT, raimiEntry.transactionType)
+
+    val allAccounts = accountRepository.getAllAccountsList()
+    val toPost = distEntries.mapNotNull { entry ->
+      val matched = SmartPdfReportParser.matchAccount(entry.shopName, allAccounts) ?: return@mapNotNull null
+      TransactionEntity(
+        accountId = matched.account.id,
+        currencyId = matched.account.currencyId,
+        amount = entry.amount,
+        type = entry.transactionType,
+        timestamp = parsed.reportDateMillis,
+        details = entry.formattedDetails,
+      )
+    }
+    assertEquals(4, toPost.size)
+    val inserted = transactionRepository.insertTransactionsBatch(toPost)
+    assertEquals(4, inserted)
+
+    val raimiSummary = accountRepository.getAccountSummaryById(raimiId).first()!!
+    assertEquals(-5850.0, raimiSummary.netBalance, 0.001)
+    assertEquals(5850.0, raimiSummary.totalDebit, 0.001)
+
+    val habishiSummary = accountRepository.getAccountSummaryById(habishiId).first()!!
+    assertEquals(-1750.0, habishiSummary.netBalance, 0.001)
+
+    val wasabiSummary = accountRepository.getAccountSummaryById(wasabiId).first()!!
+    assertEquals(-8500.0, wasabiSummary.netBalance, 0.001)
+
+    val madeenSummary = accountRepository.getAccountSummaryById(madeenId).first()!!
+    assertEquals(-7225.0, madeenSummary.netBalance, 0.001)
+
+    // التحقق من التحليل الحقيقي لملف PDF المرفق إن وجد في بيئة العمل
+    val attachedPdf = listOf(
+      java.io.File("public/assets/aistudio/2026-11-17_9acedb59.pdf"),
+      java.io.File("../public/assets/aistudio/2026-11-17_9acedb59.pdf"),
+    ).firstOrNull { it.exists() }
+    if (attachedPdf != null) {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context)
+      val realParsed = attachedPdf.inputStream().use { SmartPdfReportParser.parseFromInputStream(it) }
+      assertEquals("2026-11-17", realParsed.reportDateString)
+      val realDist = realParsed.entries.filter { it.section == PdfReportSection.DISTRIBUTION }
+      assertEquals(4, realDist.size)
+      val raimiReal = realDist.first { it.shopName == "الريمي" }
+      assertEquals(5850.0, raimiReal.amount, 0.001)
+      assertEquals("0 - 0 - 0 - 13 بيد محمد ثابت", raimiReal.formattedDetails)
+      val habishiReal = realDist.first { it.shopName == "ابراهيم حبيشي" }
+      assertEquals(1750.0, habishiReal.amount, 0.001)
+      assertEquals("10 - 5 - 0 - 0 بيد محمد ثابت", habishiReal.formattedDetails)
+      val wasabiReal = realDist.first { it.shopName == "عبدة وصابي" }
+      assertEquals(8500.0, wasabiReal.amount, 0.001)
+      assertEquals("100 - 0 - 0 - 0 بيد محمد ثابت", wasabiReal.formattedDetails)
+      val madeenReal = realDist.first { it.shopName == "مدين" }
+      assertEquals(7225.0, madeenReal.amount, 0.001)
+      assertEquals("40 - 15 - 5 - 0 بيد محمد ثابت", madeenReal.formattedDetails)
+    }
+  }
+
+  @Test
+  fun testAutoNotificationChannelResolutionAndPostSaveFormatting() = runTest {
+    val enabledWaDetails = com.example.model.AutoMessageRuleEntity(
+      channel = com.example.model.AutoMessageChannel.WHATSAPP_WITH_DETAILS,
+      isEnabled = true,
+    )
+    assertEquals(
+      com.example.model.AutoMessageChannel.WHATSAPP_WITH_DETAILS,
+      MessageDispatcher.resolveAutoDispatchChannel(
+        com.example.model.AutoMessageAccountMode.GLOBAL_DEFAULT,
+        enabledWaDetails,
+      ),
+    )
+    assertEquals(
+      null,
+      MessageDispatcher.resolveAutoDispatchChannel(
+        com.example.model.AutoMessageAccountMode.ALWAYS_DISABLED,
+        enabledWaDetails,
+      ),
+    )
+
+    val disabledGlobalRule = com.example.model.AutoMessageRuleEntity(
+      channel = com.example.model.AutoMessageChannel.SMS_BALANCE,
+      isEnabled = false,
+    )
+    assertEquals(
+      null,
+      MessageDispatcher.resolveAutoDispatchChannel(
+        com.example.model.AutoMessageAccountMode.GLOBAL_DEFAULT,
+        disabledGlobalRule,
+      ),
+    )
+    assertEquals(
+      com.example.model.AutoMessageChannel.SMS_BALANCE,
+      MessageDispatcher.resolveAutoDispatchChannel(
+        com.example.model.AutoMessageAccountMode.ALWAYS_ENABLED,
+        disabledGlobalRule,
+      ),
+    )
+
+    val catId = db.categoryDao().insertCategory(CategoryEntity(name = "عام"))
+    val curId = db.currencyDao().insertCurrency(CurrencyEntity(name = "ريال", isDefault = true))
+    val accountId = accountRepository.insertAccount(
+      AccountEntity(name = "الريمي", categoryId = catId, currencyId = curId, phoneNumber = "776050808")
+    )
+    val tx = TransactionEntity(
+      accountId = accountId,
+      currencyId = curId,
+      amount = 5850.0,
+      type = TransactionType.DEBIT,
+      timestamp = 10_000L,
+      details = "0 - 0 - 0 - 13 بيد محمد ثابت",
+    )
+    transactionRepository.insertTransaction(tx)
+    val postSaveSummary = accountRepository.getAccountSummaryById(accountId).first()!!
+    val settings = AppSettingsEntity(
+      msgIntro = "مؤسسة",
+      msgBusinessName = "شبكة الكامل",
+      msgDebitPhrase = "عليكم",
+      msgTotalDebitPhrase = "الرصيد عليكم",
+    )
+
+    val withDetails = MessageDispatcher.formatBalanceNotification(
+      account = postSaveSummary,
+      settings = settings,
+      latestTransaction = tx,
+      includeDetails = true,
+    )
+    assertTrue(withDetails.contains("عليكم: 5,850 ريال"))
+    assertTrue(withDetails.contains("0 - 0 - 0 - 13 بيد محمد ثابت"))
+    assertTrue(withDetails.contains("الرصيد عليكم: 5,850 ريال"))
+
+    val balanceOnly = MessageDispatcher.formatBalanceNotification(
+      account = postSaveSummary,
+      settings = settings,
+      latestTransaction = tx,
+      includeDetails = false,
+    )
+    assertTrue(!balanceOnly.contains("التفاصيل:"))
+    assertTrue(balanceOnly.contains("الرصيد عليكم: 5,850 ريال"))
   }
 }

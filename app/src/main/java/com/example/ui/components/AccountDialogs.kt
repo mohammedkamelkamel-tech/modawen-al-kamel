@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.ArabicNumberToWords
+import com.example.model.AutoMessageChannel
 import com.example.model.CategoryWithCount
 import com.example.model.CurrencyEntity
 import com.example.model.CurrencyWithCount
@@ -322,6 +323,7 @@ fun TransactionFormDialog(
   debitLabel: String,
   defaultType: TransactionType,
   showAmountInWords: Boolean = true,
+  autoNotifyChannel: AutoMessageChannel? = null,
   existingTransaction: TransactionEntity? = null,
   onDismiss: () -> Unit,
   onSaveAndExit: (
@@ -716,6 +718,33 @@ fun TransactionFormDialog(
             onClick = { txType = TransactionType.CREDIT },
             modifier = Modifier.testTag("radio_credit"),
           )
+        }
+
+        if (!isEditing && autoNotifyChannel != null && autoNotifyChannel != AutoMessageChannel.NONE) {
+          val channelLabel = when (autoNotifyChannel) {
+            AutoMessageChannel.WHATSAPP_WITH_DETAILS -> "واتساب (مع التفاصيل)"
+            AutoMessageChannel.WHATSAPP_BALANCE -> "واتساب (الرصيد فقط)"
+            AutoMessageChannel.SMS_WITH_DETAILS -> "رسالة نصية SMS (مع التفاصيل)"
+            AutoMessageChannel.SMS_BALANCE -> "رسالة نصية SMS (الرصيد فقط)"
+            AutoMessageChannel.NONE -> ""
+          }
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = ModawenBlueContainer.copy(alpha = 0.65f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(top = 8.dp)
+              .testTag("auto_notify_badge"),
+          ) {
+            Text(
+              text = "سيتم إرسال إشعار $channelLabel تلقائياً فور الحفظ",
+              style = MaterialTheme.typography.labelMedium,
+              color = ModawenBlue,
+              fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+          }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
