@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Optional PDFBox JPEG2000 decoder is not bundled; JPX images remain unsupported as before.
+-dontwarn com.gemalto.jp2.**
+
+# Optional TLS provider integrations; Android uses its platform TLS provider.
+-dontwarn org.bouncycastle.jsse.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
