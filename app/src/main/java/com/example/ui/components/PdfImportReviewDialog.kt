@@ -86,23 +86,20 @@ fun PdfImportReviewDialog(
   onToggleSendAutoNotifications: (Boolean) -> Unit = {},
   onCollectorPhraseChange: (String) -> Unit,
   onToggleSelected: (itemId: Int, selected: Boolean) -> Unit,
+  onToggleSelectAllForSection: (section: PdfReportSection?, selected: Boolean) -> Unit = { _, _ -> },
   onToggleCreateAccount: (itemId: Int, createNew: Boolean) -> Unit,
   onAssignAccount: (itemId: Int, accountId: Long, accountName: String) -> Unit,
   onToggleType: (itemId: Int, type: TransactionType) -> Unit,
   onUpdateDetails: (itemId: Int, details: String) -> Unit,
-  onConfirmAutoPost: () -> Unit,
+  onConfirmAutoPost: (sectionFilter: PdfReportSection?) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val availableSections = remember(session.items) {
     session.items.map { it.section }.distinct()
   }
   var selectedSection by remember(availableSections) {
-    mutableStateOf(
-      if (availableSections.contains(PdfReportSection.DISTRIBUTION)) {
-        PdfReportSection.DISTRIBUTION
-      } else {
-        null
-      }
+    mutableStateOf<PdfReportSection?>(
+      if (availableSections.size > 1) null else availableSections.firstOrNull()
     )
   }
 
@@ -111,13 +108,26 @@ fun PdfImportReviewDialog(
     else session.items.filter { it.section == selectedSection }
   }
 
-  val readyItems = remember(session.items) {
-    session.items.filter {
+  val readyItems = remember(visibleItems) {
+    visibleItems.filter {
       it.isSelected && it.amount > 0.0 && (it.matchedAccountId != null || it.createNewAccountIfMissing)
     }
   }
-  val readyTotal = remember(readyItems) { readyItems.sumOf { it.amount } }
+  val readyCreditItems = remember(readyItems) {
+    readyItems.filter { it.transactionType == TransactionType.CREDIT }
+  }
+  val readyDebitItems = remember(readyItems) {
+    readyItems.filter { it.transactionType == TransactionType.DEBIT }
+  }
+  val readyCreditTotal = remember(readyCreditItems) { readyCreditItems.sumOf { it.amount } }
+  val readyDebitTotal = remember(readyDebitItems) { readyDebitItems.sumOf { it.amount } }
   val matchedCount = remember(visibleItems) { visibleItems.count { it.matchedAccountId != null } }
+  val selectableVisibleItems = remember(visibleItems) {
+    visibleItems.filter { it.matchedAccountId != null || it.createNewAccountIfMissing }
+  }
+  val allVisibleSelected = remember(selectableVisibleItems) {
+    selectableVisibleItems.isNotEmpty() && selectableVisibleItems.all { it.isSelected }
+  }
 
   Dialog(
     onDismissRequest = { if (!session.isPosting) onDismiss() },
@@ -193,29 +203,9 @@ fun PdfImportReviewDialog(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           val colors = MaterialTheme.modawenColors
-          // شريط الفلترة حسب قسم التقرير
+          // شريط الفلترة حسب قسم التقرير (تبويب "الكل" أولاً)
           if (availableSections.size > 1) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              items(availableSections) { sec ->
-                val isSelected = selectedSection == sec
-                FilterChip(
-                  selected = isSelected,
-                  onClick = { selectedSection = sec },
-                  label = { Text(sec.labelAr) },
-                  colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    labelColor = MaterialTheme.colorScheme.onSurface,
-                    selectedContainerColor = ModawenBlue,
-                    selectedLabelColor = Color.White,
-                  ),
-                  border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = colors.cardBorder,
-                    selectedBorderColor = ModawenBlue,
-                  ),
-                )
-              }
               item {
                 val isAllSelected = selectedSection == null
                 FilterChip(
@@ -234,6 +224,29 @@ fun PdfImportReviewDialog(
                     borderColor = colors.cardBorder,
                     selectedBorderColor = ModawenBlue,
                   ),
+                  modifier = Modifier.testTag("pdf_section_tab_all"),
+                )
+              }
+              items(availableSections) { sec ->
+                val isSelected = selectedSection == sec
+                val secCount = session.items.count { it.section == sec }
+                FilterChip(
+                  selected = isSelected,
+                  onClick = { selectedSection = sec },
+                  label = { Text("${sec.labelAr} ($secCount)") },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = ModawenBlue,
+                    selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = colors.cardBorder,
+                    selectedBorderColor = ModawenBlue,
+                  ),
+                  modifier = Modifier.testTag("pdf_section_tab_${sec.name.lowercase()}"),
                 )
               }
             }
@@ -250,23 +263,35 @@ fun PdfImportReviewDialog(
               .testTag("pdf_collector_phrase_input"),
           )
 
-          // ملخص المطابقة
+          // ملخص المطابقة وزر تحديد/إلغاء تحديد الكل
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text(
-              text = "القيود المستخرجة: ${visibleItems.size}",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-              text = "المطابقة: $matchedCount / ${visibleItems.size}",
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.Bold,
-              color = if (matchedCount > 0) colors.creditText else colors.debitText,
-            )
+            Column {
+              Text(
+                text = "القيود المستخرجة: ${visibleItems.size} • المطابقة: $matchedCount",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (matchedCount > 0) MaterialTheme.colorScheme.onSurface else colors.debitText,
+              )
+            }
+            if (selectableVisibleItems.isNotEmpty()) {
+              TextButton(
+                onClick = { onToggleSelectAllForSection(selectedSection, !allVisibleSelected) },
+                enabled = !session.isPosting,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.testTag("pdf_toggle_select_all_button"),
+              ) {
+                Text(
+                  text = if (allVisibleSelected) "إلغاء التحديد" else "تحديد الكل",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = colors.accentBlue,
+                )
+              }
+            }
           }
 
           LazyColumn(
@@ -362,22 +387,57 @@ fun PdfImportReviewDialog(
             }
           }
 
-          Row(
+          Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            Text(
-              text = "المحدد للتقييد: ${readyItems.size} عمليات",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.Bold,
-            )
-            Text(
-              text = "${formatMoney(readyTotal)} $currencyName",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = footerColors.debitText,
-            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "المحدد للتقييد: ${readyItems.size} عمليات",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+              )
+              if (readyCreditItems.isEmpty() || readyDebitItems.isEmpty()) {
+                val (labelText, amountVal, amountColor) = when {
+                  readyCreditItems.isNotEmpty() ->
+                    Triple("$creditLabel: ", readyCreditTotal, footerColors.creditText)
+                  readyDebitItems.isNotEmpty() ->
+                    Triple("$debitLabel: ", readyDebitTotal, footerColors.debitText)
+                  else ->
+                    Triple("", 0.0, MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                  text = "$labelText${formatMoney(amountVal)} $currencyName",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = amountColor,
+                )
+              }
+            }
+            if (readyCreditItems.isNotEmpty() && readyDebitItems.isNotEmpty()) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$creditLabel (${readyCreditItems.size}): ${formatMoney(readyCreditTotal)} $currencyName",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = footerColors.creditText,
+                )
+                Text(
+                  text = "$debitLabel (${readyDebitItems.size}): ${formatMoney(readyDebitTotal)} $currencyName",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = footerColors.debitText,
+                )
+              }
+            }
           }
 
           Row(
@@ -391,7 +451,7 @@ fun PdfImportReviewDialog(
               Text("إلغاء")
             }
             Button(
-              onClick = onConfirmAutoPost,
+              onClick = { onConfirmAutoPost(selectedSection) },
               enabled = readyItems.isNotEmpty() && !session.isPosting,
               colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
               modifier = Modifier
@@ -407,7 +467,13 @@ fun PdfImportReviewDialog(
                 Spacer(modifier = Modifier.width(8.dp))
               }
               Text(
-                text = "تقييد العمليات المحددة تلقائياً",
+                text = when {
+                  readyItems.isEmpty() -> "تقييد العمليات المحددة تلقائياً"
+                  selectedSection == null && availableSections.size > 1 ->
+                    "تقييد الكل تلقائياً (${readyItems.size})"
+                  else ->
+                    "تقييد المحدد تلقائياً (${readyItems.size})"
+                },
                 fontWeight = FontWeight.Bold,
               )
             }
@@ -484,10 +550,21 @@ private fun PdfImportItemCard(
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
           )
+          val sectionSubtitle = when (item.section) {
+            PdfReportSection.COLLECTION -> "${item.section.labelAr} • $creditLabel"
+            PdfReportSection.DISTRIBUTION -> "${item.section.labelAr} • $debitLabel"
+            else -> item.section.labelAr
+          }
+          val sectionSubtitleColor = when (item.section) {
+            PdfReportSection.COLLECTION -> colors.creditText
+            PdfReportSection.DISTRIBUTION -> colors.debitText
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+          }
           Text(
-            text = item.section.labelAr,
+            text = sectionSubtitle,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+            color = sectionSubtitleColor,
           )
         }
 

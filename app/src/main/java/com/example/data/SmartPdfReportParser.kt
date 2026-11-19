@@ -13,11 +13,14 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-enum class PdfReportSection(val labelAr: String) {
-  COLLECTION("تقرير التحصيل"),
-  DISTRIBUTION_DETAILS("تفاصيل التوزيع"),
-  DISTRIBUTION("قيمة التوزيع لكل محل"),
-  GENERAL("تقرير مستورد"),
+enum class PdfReportSection(
+  val labelAr: String,
+  val defaultTransactionType: TransactionType,
+) {
+  COLLECTION("تقرير التحصيل", TransactionType.CREDIT),
+  DISTRIBUTION_DETAILS("تفاصيل التوزيع", TransactionType.DEBIT),
+  DISTRIBUTION("قيمة التوزيع لكل محل", TransactionType.DEBIT),
+  GENERAL("تقرير مستورد", TransactionType.DEBIT),
 }
 
 data class ParsedPdfEntry(
@@ -158,7 +161,12 @@ object SmartPdfReportParser {
       when (section) {
         PdfReportSection.DISTRIBUTION_DETAILS -> {
           extractCardDetailsOnly(lines).forEach { (shop, cards) ->
-            cardDetailsMap[normalizeArabicName(shop)] = cards
+            val normKey = normalizeArabicName(shop)
+            cardDetailsMap[normKey] = cards
+            val strippedKey = stripShopPrefix(normKey)
+            if (strippedKey.isNotBlank() && !cardDetailsMap.containsKey(strippedKey)) {
+              cardDetailsMap[strippedKey] = cards
+            }
           }
         }
         PdfReportSection.DISTRIBUTION -> {
@@ -166,7 +174,7 @@ object SmartPdfReportParser {
             lines = lines,
             section = PdfReportSection.DISTRIBUTION,
             pageNumber = pageNumber,
-            defaultType = TransactionType.DEBIT,
+            defaultType = PdfReportSection.DISTRIBUTION.defaultTransactionType,
             collectorPhrase = collectorPhrase,
           )
         }
@@ -175,7 +183,7 @@ object SmartPdfReportParser {
             lines = lines,
             section = PdfReportSection.COLLECTION,
             pageNumber = pageNumber,
-            defaultType = TransactionType.DEBIT,
+            defaultType = PdfReportSection.COLLECTION.defaultTransactionType,
             collectorPhrase = collectorPhrase,
           )
         }
@@ -184,50 +192,39 @@ object SmartPdfReportParser {
             lines = lines,
             section = PdfReportSection.GENERAL,
             pageNumber = pageNumber,
-            defaultType = TransactionType.DEBIT,
+            defaultType = PdfReportSection.GENERAL.defaultTransactionType,
             collectorPhrase = collectorPhrase,
           )
         }
       }
     }
 
-    // إثراء قيود التوزيع بتفاصيل الكروت من الصفحة الثانية إذا كانت ناقصة
+    // إثراء قيود التوزيع (عليه) بتفاصيل أعداد الكروت من قسم تفاصيل التوزيع مع إلحاق عبارة التفاصيل
     val enrichedDistribution = distributionEntries.map { entry ->
-      if (entry.cardDetails.isBlank()) {
-        val fromPage2 = cardDetailsMap[normalizeArabicName(entry.shopName)].orEmpty()
-        if (fromPage2.isNotBlank()) {
-          entry.copy(
-            cardDetails = fromPage2,
-            formattedDetails = formatAutoDetails(fromPage2, collectorPhrase),
-          )
-        } else {
-          entry
-        }
+      val resolvedCards = if (entry.cardDetails.isBlank()) {
+        findCardDetailsForShop(entry.shopName, cardDetailsMap).orEmpty()
       } else {
-        entry
+        entry.cardDetails
       }
+      entry.copy(
+        cardDetails = resolvedCards,
+        formattedDetails = formatAutoDetails(resolvedCards, collectorPhrase),
+        transactionType = TransactionType.DEBIT,
+      )
     }
 
-    // إثراء قيود التحصيل بالكروت فقط إذا لم تكن هناك صفحة توزيع مخصصة ووجدت كروت مطابقة
-    val enrichedCollection = if (enrichedDistribution.isEmpty() && cardDetailsMap.isNotEmpty()) {
-      collectionEntries.map { entry ->
-        val cards = cardDetailsMap[normalizeArabicName(entry.shopName)].orEmpty()
-        if (cards.isNotBlank()) {
-          entry.copy(
-            cardDetails = cards,
-            formattedDetails = formatAutoDetails(cards, collectorPhrase),
-          )
-        } else {
-          entry
-        }
-      }
-    } else {
-      collectionEntries
+    // ضبط قيود التحصيل (له) بعبارة التفاصيل المحددة فقط دون خلطها بأعداد كروت التوزيع
+    val enrichedCollection = collectionEntries.map { entry ->
+      entry.copy(
+        cardDetails = "",
+        formattedDetails = formatAutoDetails("", collectorPhrase),
+        transactionType = TransactionType.CREDIT,
+      )
     }
 
     val allEntries = buildList {
-      addAll(enrichedDistribution)
       addAll(enrichedCollection)
+      addAll(enrichedDistribution)
       addAll(generalEntries)
     }
 
@@ -326,6 +323,20 @@ object SmartPdfReportParser {
       }
     }
     return result
+  }
+
+  private fun findCardDetailsForShop(
+    shopName: String,
+    cardDetailsMap: Map<String, String>,
+  ): String? {
+    if (cardDetailsMap.isEmpty()) return null
+    val norm = normalizeArabicName(shopName)
+    cardDetailsMap[norm]?.let { return it }
+    val stripped = stripShopPrefix(norm)
+    cardDetailsMap[stripped]?.let { return it }
+    return cardDetailsMap.entries.firstOrNull { (key, _) ->
+      stripShopPrefix(key) == stripped
+    }?.value
   }
 
   private fun detectSection(pageText: String): PdfReportSection {

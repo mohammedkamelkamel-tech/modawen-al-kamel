@@ -142,6 +142,8 @@ data class BatchNotificationQueueState(
 
 private data class PdfPostingOutcome(
   val insertedCount: Int,
+  val creditCount: Int,
+  val debitCount: Int,
   val notifications: List<PendingBatchNotification>,
   val notificationSoundEnabled: Boolean,
 )
@@ -1329,13 +1331,17 @@ class MainViewModel(
           val dayStart = startOfDay(parsed.reportDateMillis)
           val dayEnd = endOfDay(parsed.reportDateMillis)
           val existingSameDay = transactionRepository.getTransactionsBetween(dayStart, dayEnd)
-          val hasDistributionPage = parsed.entries.any { it.section == PdfReportSection.DISTRIBUTION }
 
           val reviewItems = parsed.entries.mapIndexed { index, entry ->
             val match = SmartPdfReportParser.matchAccount(entry.shopName, accounts)
-            val isDistributionEntry = entry.section == PdfReportSection.DISTRIBUTION || !hasDistributionPage
+            val resolvedType = when (entry.section) {
+              PdfReportSection.COLLECTION -> TransactionType.CREDIT
+              PdfReportSection.DISTRIBUTION -> TransactionType.DEBIT
+              else -> entry.transactionType
+            }
             val isDuplicate = match != null && existingSameDay.any { tx ->
               tx.accountId == match.account.id &&
+                tx.type == resolvedType &&
                 kotlin.math.abs(tx.amount - entry.amount) < 0.01 &&
                 tx.details == entry.formattedDetails
             }
@@ -1343,15 +1349,15 @@ class MainViewModel(
               id = index,
               shopName = entry.shopName,
               amount = entry.amount,
-              cardDetails = entry.cardDetails,
+              cardDetails = if (entry.section == PdfReportSection.COLLECTION) "" else entry.cardDetails,
               formattedDetails = entry.formattedDetails,
-              transactionType = entry.transactionType,
+              transactionType = resolvedType,
               section = entry.section,
               matchedAccountId = match?.account?.id,
               matchedAccountName = match?.account?.name,
               isExactMatch = match?.isExactMatch == true,
               createNewAccountIfMissing = false,
-              isSelected = isDistributionEntry && match != null && !isDuplicate,
+              isSelected = match != null && !isDuplicate,
               isPotentialDuplicate = isDuplicate,
             )
           }
@@ -1381,9 +1387,10 @@ class MainViewModel(
   fun updatePdfImportCollectorPhrase(phrase: String) {
     val current = _pdfImportSession.value ?: return
     val updatedItems = current.items.map { item ->
+      val cards = if (item.section == PdfReportSection.COLLECTION) "" else item.cardDetails
       item.copy(
         formattedDetails = SmartPdfReportParser.formatAutoDetails(
-          cardDetails = item.cardDetails,
+          cardDetails = cards,
           collectorPhrase = phrase,
         )
       )
@@ -1396,6 +1403,21 @@ class MainViewModel(
     _pdfImportSession.value = current.copy(
       items = current.items.map { item ->
         if (item.id == itemId) item.copy(isSelected = selected) else item
+      }
+    )
+  }
+
+  fun setPdfItemsSelectedForSection(section: PdfReportSection?, selected: Boolean) {
+    val current = _pdfImportSession.value ?: return
+    _pdfImportSession.value = current.copy(
+      items = current.items.map { item ->
+        val inScope = section == null || item.section == section
+        val canSelect = item.matchedAccountId != null || item.createNewAccountIfMissing
+        if (inScope && canSelect) {
+          item.copy(isSelected = selected)
+        } else {
+          item
+        }
       }
     )
   }
@@ -1469,6 +1491,7 @@ class MainViewModel(
   fun confirmPdfAutoPosting(
     context: Context,
     sendAutoNotifications: Boolean = true,
+    sectionFilter: PdfReportSection? = null,
   ) {
     val session = _pdfImportSession.value ?: return
     if (session.isPosting) return
@@ -1482,8 +1505,11 @@ class MainViewModel(
       ?: uiData?.categories?.firstOrNull { it.category.isEnabled }?.category?.id
       ?: 1L
 
-    val selectedItems = session.items.filter {
-      it.isSelected && it.amount > 0.0 && (it.matchedAccountId != null || it.createNewAccountIfMissing)
+    val selectedItems = session.items.filter { item ->
+      (sectionFilter == null || item.section == sectionFilter) &&
+        item.isSelected &&
+        item.amount > 0.0 &&
+        (item.matchedAccountId != null || item.createNewAccountIfMissing)
     }
     if (selectedItems.isEmpty()) {
       _statusMessage.value = "يرجى تحديد عملية واحدة مرتبطة بحساب على الأقل"
@@ -1525,17 +1551,26 @@ class MainViewModel(
             } ?: continue
 
             val accountCurrencyId = allAccounts[targetAccountId]?.currencyId ?: defaultCurrencyId
+            val cardsForItem = if (item.section == PdfReportSection.COLLECTION) "" else item.cardDetails
+            val finalDetails = item.formattedDetails.trim().ifBlank {
+              SmartPdfReportParser.formatAutoDetails(
+                cardDetails = cardsForItem,
+                collectorPhrase = session.collectorPhrase,
+              )
+            }
             toInsert += TransactionEntity(
               accountId = targetAccountId,
               currencyId = accountCurrencyId,
               amount = item.amount,
               type = item.transactionType,
               timestamp = session.reportTimestamp,
-              details = item.formattedDetails.trim(),
+              details = finalDetails,
             )
           }
 
           val savedTransactions = transactionRepository.insertTransactionsBatchReturningSaved(toInsert)
+          val creditCount = savedTransactions.count { it.type == TransactionType.CREDIT }
+          val debitCount = savedTransactions.count { it.type == TransactionType.DEBIT }
           val settings = uiData?.appSettings ?: settingsRepository.appSettings.first()
           val globalRule = uiData?.globalAutoRule ?: settingsRepository.globalAutoMessageRule.first()
 
@@ -1584,6 +1619,8 @@ class MainViewModel(
 
           PdfPostingOutcome(
             insertedCount = savedTransactions.size,
+            creditCount = creditCount,
+            debitCount = debitCount,
             notifications = queuedNotifications,
             notificationSoundEnabled = settings.enableNotificationSound,
           )
@@ -1591,9 +1628,14 @@ class MainViewModel(
       }.onSuccess { outcome ->
         _pdfImportSession.value = null
         AppSecurityManager.playNotificationSoundIfEnabled(context, outcome.notificationSoundEnabled)
+        val breakdown = if (outcome.creditCount > 0 && outcome.debitCount > 0) {
+          " (${outcome.creditCount} له تحصيل • ${outcome.debitCount} عليه توزيع)"
+        } else {
+          ""
+        }
         when {
           outcome.notifications.isEmpty() -> {
-            _statusMessage.value = "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية بنجاح"
+            _statusMessage.value = "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية$breakdown بنجاح"
           }
           outcome.notifications.size == 1 -> {
             val single = outcome.notifications.first()
@@ -1605,7 +1647,7 @@ class MainViewModel(
               channel = single.channel,
             )
             _statusMessage.value =
-              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية وإرسال الإشعار تلقائياً لـ «${single.account.name}»"
+              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية$breakdown وإرسال الإشعار تلقائياً لـ «${single.account.name}»"
           }
           else -> {
             _batchNotificationQueue.value = BatchNotificationQueueState(
@@ -1615,7 +1657,7 @@ class MainViewModel(
             )
             dispatchNextBatchNotification(context)
             _statusMessage.value =
-              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية وبدء إرسال إشعارات (${outcome.notifications.size}) محلات"
+              "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية$breakdown وبدء إرسال إشعارات (${outcome.notifications.size}) محلات"
           }
         }
       }.onFailure { err ->

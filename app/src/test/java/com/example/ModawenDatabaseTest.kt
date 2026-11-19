@@ -199,6 +199,15 @@ class ModawenDatabaseTest {
     val madeenId = accountRepository.insertAccount(
       AccountEntity(name = "مدين", categoryId = catId, currencyId = curId)
     )
+    val mohammedWasabiId = accountRepository.insertAccount(
+      AccountEntity(name = "محمد وصابي", categoryId = catId, currencyId = curId)
+    )
+    val barakaId = accountRepository.insertAccount(
+      AccountEntity(name = "البركة", categoryId = catId, currencyId = curId)
+    )
+    val farwaId = accountRepository.insertAccount(
+      AccountEntity(name = "بقالة فروة", categoryId = catId, currencyId = curId)
+    )
 
     val page1 = """
       الكامل للتوزيع والتحصيل
@@ -211,7 +220,11 @@ class ModawenDatabaseTest {
       6,000 ريال
       بقالة فروة
       2,000 ريال
-      إجمالي التحصيل الفعلي: 15,000 ريال
+      ابراهيم حبيشي
+      1,750 ريال
+      مدين
+      7,225 ريال
+      إجمالي التحصيل الفعلي: 23,975 ريال
     """.trimIndent()
 
     val page2 = """
@@ -238,7 +251,6 @@ class ModawenDatabaseTest {
       الوقت: PM 11:49
       الريمي
       5,850 ريال
-      0 - 0 - 0 - 13
       عبدة وصابي
       8,500 ريال
       100 - 0 - 0 - 0
@@ -253,16 +265,34 @@ class ModawenDatabaseTest {
 
     val parsed = SmartPdfReportParser.parseExtractedPages(listOf(page1, page2, page3))
     assertEquals("2026-11-17", parsed.reportDateString)
+
+    // التحقق من قسم التحصيل (له + عبارة التفاصيل فقط دون خلط كروت التوزيع)
+    val collectionEntries = parsed.entries.filter { it.section == PdfReportSection.COLLECTION }
+    assertEquals(5, collectionEntries.size)
+    collectionEntries.forEach { entry ->
+      assertEquals(TransactionType.CREDIT, entry.transactionType)
+      assertEquals("", entry.cardDetails)
+      assertEquals("بيد محمد ثابت", entry.formattedDetails)
+    }
+
+    // التحقق من قسم قيمة التوزيع لكل محل (عليه + أعداد الكروت من الصفحة الثانية + عبارة التفاصيل)
     val distEntries = parsed.entries.filter { it.section == PdfReportSection.DISTRIBUTION }
     assertEquals(4, distEntries.size)
+    distEntries.forEach { entry ->
+      assertEquals(TransactionType.DEBIT, entry.transactionType)
+    }
 
     val raimiEntry = distEntries.first { it.shopName == "الريمي" }
     assertEquals(5850.0, raimiEntry.amount, 0.001)
+    // حتى لو لم تظهر أعداد الكروت في الصفحة الثالثة، يتم إثراؤها تلقائياً من الصفحة الثانية (تفاصيل التوزيع)
+    assertEquals("0 - 0 - 0 - 13", raimiEntry.cardDetails)
     assertEquals("0 - 0 - 0 - 13 بيد محمد ثابت", raimiEntry.formattedDetails)
     assertEquals(TransactionType.DEBIT, raimiEntry.transactionType)
 
+    // محاكاة تقييد تبويب "الكل" (التحصيل كـ له + التوزيع كـ عليه معاً في دفعة واحدة)
+    assertEquals(9, parsed.entries.size)
     val allAccounts = accountRepository.getAllAccountsList()
-    val toPost = distEntries.mapNotNull { entry ->
+    val toPostAll = parsed.entries.mapNotNull { entry ->
       val matched = SmartPdfReportParser.matchAccount(entry.shopName, allAccounts) ?: return@mapNotNull null
       TransactionEntity(
         accountId = matched.account.id,
@@ -273,22 +303,48 @@ class ModawenDatabaseTest {
         details = entry.formattedDetails,
       )
     }
-    assertEquals(4, toPost.size)
-    val inserted = transactionRepository.insertTransactionsBatch(toPost)
-    assertEquals(4, inserted)
+    assertEquals(9, toPostAll.size)
+    assertEquals(5, toPostAll.count { it.type == TransactionType.CREDIT })
+    assertEquals(4, toPostAll.count { it.type == TransactionType.DEBIT })
+    val inserted = transactionRepository.insertTransactionsBatch(toPostAll)
+    assertEquals(9, inserted)
 
+    // الريمي: توزيع فقط (عليه 5850)
     val raimiSummary = accountRepository.getAccountSummaryById(raimiId).first()!!
     assertEquals(-5850.0, raimiSummary.netBalance, 0.001)
     assertEquals(5850.0, raimiSummary.totalDebit, 0.001)
+    assertEquals(0.0, raimiSummary.totalCredit, 0.001)
 
+    // محمد وصابي والبركة وبقالة فروة: تحصيل فقط (له)
+    val mohammedWasabiSummary = accountRepository.getAccountSummaryById(mohammedWasabiId).first()!!
+    assertEquals(7000.0, mohammedWasabiSummary.netBalance, 0.001)
+    assertEquals(7000.0, mohammedWasabiSummary.totalCredit, 0.001)
+
+    val barakaSummary = accountRepository.getAccountSummaryById(barakaId).first()!!
+    assertEquals(6000.0, barakaSummary.netBalance, 0.001)
+
+    val farwaSummary = accountRepository.getAccountSummaryById(farwaId).first()!!
+    assertEquals(2000.0, farwaSummary.netBalance, 0.001)
+
+    // إبراهيم حبيشي ومدين: موجودان في التحصيل (له) والتوزيع (عليه) بنفس اليوم والمبلغ دون تضارب
     val habishiSummary = accountRepository.getAccountSummaryById(habishiId).first()!!
-    assertEquals(-1750.0, habishiSummary.netBalance, 0.001)
+    assertEquals(1750.0, habishiSummary.totalCredit, 0.001)
+    assertEquals(1750.0, habishiSummary.totalDebit, 0.001)
+    assertEquals(0.0, habishiSummary.netBalance, 0.001)
+
+    val madeenSummary = accountRepository.getAccountSummaryById(madeenId).first()!!
+    assertEquals(7225.0, madeenSummary.totalCredit, 0.001)
+    assertEquals(7225.0, madeenSummary.totalDebit, 0.001)
+    assertEquals(0.0, madeenSummary.netBalance, 0.001)
 
     val wasabiSummary = accountRepository.getAccountSummaryById(wasabiId).first()!!
     assertEquals(-8500.0, wasabiSummary.netBalance, 0.001)
 
-    val madeenSummary = accountRepository.getAccountSummaryById(madeenId).first()!!
-    assertEquals(-7225.0, madeenSummary.netBalance, 0.001)
+    // التحقق من تفاصيل العمليات المخزنة في Room
+    val habishiTxs = transactionRepository.getTransactionsForAccount(habishiId).first()
+    assertEquals(2, habishiTxs.size)
+    assertEquals("بيد محمد ثابت", habishiTxs.first { it.type == TransactionType.CREDIT }.details)
+    assertEquals("10 - 5 - 0 - 0 بيد محمد ثابت", habishiTxs.first { it.type == TransactionType.DEBIT }.details)
 
     // التحقق من التحليل الحقيقي لملف PDF المرفق إن وجد في بيئة العمل
     val attachedPdf = listOf(
@@ -300,8 +356,22 @@ class ModawenDatabaseTest {
       com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context)
       val realParsed = attachedPdf.inputStream().use { SmartPdfReportParser.parseFromInputStream(it) }
       assertEquals("2026-11-17", realParsed.reportDateString)
+
+      val realCollection = realParsed.entries.filter { it.section == PdfReportSection.COLLECTION }
+      assertEquals(6, realCollection.size)
+      assertEquals(25475.0, realCollection.sumOf { it.amount }, 0.001)
+      realCollection.forEach { entry ->
+        assertEquals(TransactionType.CREDIT, entry.transactionType)
+        assertEquals("", entry.cardDetails)
+        assertEquals("بيد محمد ثابت", entry.formattedDetails)
+      }
+
       val realDist = realParsed.entries.filter { it.section == PdfReportSection.DISTRIBUTION }
       assertEquals(4, realDist.size)
+      assertEquals(23325.0, realDist.sumOf { it.amount }, 0.001)
+      realDist.forEach { entry ->
+        assertEquals(TransactionType.DEBIT, entry.transactionType)
+      }
       val raimiReal = realDist.first { it.shopName == "الريمي" }
       assertEquals(5850.0, raimiReal.amount, 0.001)
       assertEquals("0 - 0 - 0 - 13 بيد محمد ثابت", raimiReal.formattedDetails)
@@ -1259,7 +1329,7 @@ class ModawenDatabaseTest {
 
 private class FakeSafDocumentsProvider(
   private val rootDir: java.io.File,
-) : android.provider.DocumentsProvider() {
+) : android.content.ContentProvider() {
 
   override fun onCreate(): Boolean = true
 
@@ -1272,6 +1342,15 @@ private class FakeSafDocumentsProvider(
     if (file.canonicalPath == rootDir.canonicalPath) return "root"
     return file.relativeTo(rootDir).path
   }
+
+  private fun defaultColumns(): Array<String> = arrayOf(
+    android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+    android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+    android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+    android.provider.DocumentsContract.Document.COLUMN_SIZE,
+    android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+    android.provider.DocumentsContract.Document.COLUMN_FLAGS,
+  )
 
   private fun appendRow(cursor: android.database.MatrixCursor, file: java.io.File) {
     val isDir = file.isDirectory
@@ -1294,68 +1373,79 @@ private class FakeSafDocumentsProvider(
       .add(android.provider.DocumentsContract.Document.COLUMN_FLAGS, flags)
   }
 
-  override fun queryRoots(projection: Array<out String>?): android.database.Cursor {
-    val cols = projection ?: arrayOf(
-      android.provider.DocumentsContract.Root.COLUMN_ROOT_ID,
-      android.provider.DocumentsContract.Root.COLUMN_DOCUMENT_ID,
-      android.provider.DocumentsContract.Root.COLUMN_TITLE,
-    )
-    return android.database.MatrixCursor(cols)
-  }
-
-  override fun queryDocument(documentId: String, projection: Array<out String>?): android.database.Cursor {
-    val cols = arrayOf(
-      android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-      android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-      android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
-      android.provider.DocumentsContract.Document.COLUMN_SIZE,
-      android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-      android.provider.DocumentsContract.Document.COLUMN_FLAGS,
-    )
-    return android.database.MatrixCursor(cols).apply {
-      val f = resolveDocFile(documentId)
-      if (f.exists()) appendRow(this, f)
-    }
-  }
-
-  override fun queryChildDocuments(
-    parentDocumentId: String,
+  override fun query(
+    uri: android.net.Uri,
     projection: Array<out String>?,
+    selection: String?,
+    selectionArgs: Array<out String>?,
     sortOrder: String?,
   ): android.database.Cursor {
-    val cols = arrayOf(
-      android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-      android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-      android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
-      android.provider.DocumentsContract.Document.COLUMN_SIZE,
-      android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-      android.provider.DocumentsContract.Document.COLUMN_FLAGS,
-    )
-    return android.database.MatrixCursor(cols).apply {
-      val dir = resolveDocFile(parentDocumentId)
-      dir.listFiles()?.forEach { appendRow(this, it) }
+    val cursor = android.database.MatrixCursor(defaultColumns())
+    val segments = uri.pathSegments
+    val isChildrenQuery = segments.lastOrNull() == "children"
+    val docId = runCatching {
+      android.provider.DocumentsContract.getDocumentId(uri)
+    }.getOrElse {
+      runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrDefault("root")
     }
+    val target = resolveDocFile(docId)
+    if (isChildrenQuery) {
+      target.listFiles()?.forEach { appendRow(cursor, it) }
+    } else if (target.exists()) {
+      appendRow(cursor, target)
+    }
+    return cursor
   }
 
-  override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
-    val parent = resolveDocFile(parentDocumentId).apply { mkdirs() }
-    val target = java.io.File(parent, displayName)
-    if (mimeType == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
-      target.mkdirs()
-    } else {
-      target.parentFile?.mkdirs()
-      if (!target.exists()) target.createNewFile()
+  override fun call(
+    method: String,
+    arg: String?,
+    extras: android.os.Bundle?,
+  ): android.os.Bundle? {
+    if (method == "android:createDocument" && extras != null) {
+      @Suppress("DEPRECATION")
+      val parentUri = extras.getParcelable<android.net.Uri>("uri")
+        ?: return null
+      val mimeType = extras.getString(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE).orEmpty()
+      val displayName = extras.getString(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME).orEmpty()
+      val parentDocId = runCatching {
+        android.provider.DocumentsContract.getDocumentId(parentUri)
+      }.getOrDefault("root")
+      val parentDir = resolveDocFile(parentDocId).apply { mkdirs() }
+      val createdFile = java.io.File(parentDir, displayName)
+      if (mimeType == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+        createdFile.mkdirs()
+      } else {
+        createdFile.parentFile?.mkdirs()
+        if (!createdFile.exists()) createdFile.createNewFile()
+      }
+      val newDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+        parentUri,
+        toDocId(createdFile),
+      )
+      return android.os.Bundle().apply {
+        putParcelable("uri", newDocUri)
+      }
     }
-    return toDocId(target)
+    return super.call(method, arg, extras)
   }
 
-  override fun openDocument(
-    documentId: String,
-    mode: String,
-    signal: android.os.CancellationSignal?,
-  ): android.os.ParcelFileDescriptor {
-    val file = resolveDocFile(documentId)
+  override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor {
+    val docId = android.provider.DocumentsContract.getDocumentId(uri)
+    val file = resolveDocFile(docId)
+    file.parentFile?.mkdirs()
+    if (!file.exists()) file.createNewFile()
     val pfdMode = android.os.ParcelFileDescriptor.parseMode(mode)
     return android.os.ParcelFileDescriptor.open(file, pfdMode)
   }
+
+  override fun openAssetFile(uri: android.net.Uri, mode: String): android.content.res.AssetFileDescriptor {
+    val pfd = openFile(uri, mode)
+    return android.content.res.AssetFileDescriptor(pfd, 0, android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH)
+  }
+
+  override fun getType(uri: android.net.Uri): String = com.example.data.DatabaseBackupManager.BACKUP_MIME_TYPE
+  override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri? = null
+  override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+  override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 }

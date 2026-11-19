@@ -938,14 +938,16 @@ private fun AccountsDashboardScaffold(
       onToggleSendAutoNotifications = { sendPdfAutoNotifications = it },
       onCollectorPhraseChange = viewModel::updatePdfImportCollectorPhrase,
       onToggleSelected = viewModel::togglePdfItemSelected,
+      onToggleSelectAllForSection = viewModel::setPdfItemsSelectedForSection,
       onToggleCreateAccount = viewModel::togglePdfItemCreateAccount,
       onAssignAccount = viewModel::assignPdfItemAccount,
       onToggleType = viewModel::togglePdfItemType,
       onUpdateDetails = viewModel::updatePdfItemDetails,
-      onConfirmAutoPost = {
+      onConfirmAutoPost = { sectionFilter ->
         viewModel.confirmPdfAutoPosting(
           context = context,
           sendAutoNotifications = sendPdfAutoNotifications,
+          sectionFilter = sectionFilter,
         )
       },
       onDismiss = viewModel::dismissPdfImportSession,
