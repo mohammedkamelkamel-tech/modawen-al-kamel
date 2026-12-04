@@ -119,6 +119,7 @@ data class PendingBatchNotification(
   val settings: AppSettingsEntity,
   val channel: AutoMessageChannel,
   val previewMessage: String,
+  val runningBalanceAfterTransaction: Double = account.netBalance,
   val status: BatchDispatchStatus = BatchDispatchStatus.PENDING,
 )
 
@@ -468,12 +469,19 @@ class MainViewModel(
             ).first() ?: accountRepository.getAccountSummaryById(accountId, null).first()
           }
           if (freshSummary != null) {
+            val txRunningBalance = withContext(Dispatchers.IO) {
+              transactionRepository.getRunningBalancesMap(
+                accountId = accountId,
+                currencyId = freshSummary.currencyId,
+              )[savedTx.id]
+            }
             MessageDispatcher.dispatchBalanceNotification(
               context = context,
               account = freshSummary,
               settings = settings,
               latestTransaction = savedTx,
               channel = channel,
+              runningBalanceOverride = txRunningBalance,
             )
           }
         }
@@ -1563,7 +1571,7 @@ class MainViewModel(
               currencyId = accountCurrencyId,
               amount = item.amount,
               type = item.transactionType,
-              timestamp = session.reportTimestamp,
+              timestamp = session.reportTimestamp + toInsert.size.toLong(),
               details = finalDetails,
             )
           }
@@ -1580,6 +1588,7 @@ class MainViewModel(
               .filter { it.accountId != null }
               .associateBy { it.accountId!! }
             val summariesCache = mutableMapOf<Pair<Long, Long>, AccountSummary?>()
+            val runningBalancesCache = mutableMapOf<Pair<Long, Long>, Map<Long, Double>>()
 
             savedTransactions.mapIndexedNotNull { idx, savedTx ->
               val accountEntity = freshAccounts[savedTx.accountId] ?: return@mapIndexedNotNull null
@@ -1596,21 +1605,34 @@ class MainViewModel(
                 ).first() ?: accountRepository.getAccountSummaryById(savedTx.accountId, null).first()
               } ?: return@mapIndexedNotNull null
 
+              val runningBalancesByTxId = runningBalancesCache.getOrPut(
+                savedTx.accountId to summary.currencyId
+              ) {
+                transactionRepository.getRunningBalancesMap(
+                  accountId = savedTx.accountId,
+                  currencyId = summary.currencyId,
+                )
+              }
+              val txRunningBalance = runningBalancesByTxId[savedTx.id] ?: summary.netBalance
+              val accountSnapshotForTx = summary.copy(netBalance = txRunningBalance)
+
               val includeDetails = channel == AutoMessageChannel.SMS_WITH_DETAILS ||
                 channel == AutoMessageChannel.WHATSAPP_WITH_DETAILS
               val preview = MessageDispatcher.formatBalanceNotification(
-                account = summary,
+                account = accountSnapshotForTx,
                 settings = settings,
                 latestTransaction = savedTx,
                 includeDetails = includeDetails,
+                runningBalanceOverride = txRunningBalance,
               )
               PendingBatchNotification(
                 id = if (savedTx.id > 0L) savedTx.id else (idx + 1).toLong(),
-                account = summary,
+                account = accountSnapshotForTx,
                 latestTransaction = savedTx,
                 settings = settings,
                 channel = channel,
                 previewMessage = preview,
+                runningBalanceAfterTransaction = txRunningBalance,
               )
             }
           } else {
@@ -1645,6 +1667,7 @@ class MainViewModel(
               settings = single.settings,
               latestTransaction = single.latestTransaction,
               channel = single.channel,
+              runningBalanceOverride = single.runningBalanceAfterTransaction,
             )
             _statusMessage.value =
               "تم التقييد التلقائي لـ ${outcome.insertedCount} عملية$breakdown وإرسال الإشعار تلقائياً لـ «${single.account.name}»"
@@ -1679,6 +1702,7 @@ class MainViewModel(
         settings = target.settings,
         latestTransaction = target.latestTransaction,
         channel = target.channel,
+        runningBalanceOverride = target.runningBalanceAfterTransaction,
       )
     }.getOrDefault(false)
 
@@ -1706,6 +1730,7 @@ class MainViewModel(
         settings = target.settings,
         latestTransaction = target.latestTransaction,
         channel = target.channel,
+        runningBalanceOverride = target.runningBalanceAfterTransaction,
       )
     }.getOrDefault(false)
 

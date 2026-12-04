@@ -281,12 +281,19 @@ class AccountDetailsViewModel(
             ).first() ?: accountRepository.getAccountSummaryById(accountId, null).first()
           }
           if (freshSummary != null) {
+            val txRunningBalance = withContext(Dispatchers.IO) {
+              transactionRepository.getRunningBalancesMap(
+                accountId = accountId,
+                currencyId = freshSummary.currencyId,
+              )[savedTx.id]
+            }
             MessageDispatcher.dispatchBalanceNotification(
               context = context,
               account = freshSummary,
               settings = settings,
               latestTransaction = savedTx,
               channel = channel,
+              runningBalanceOverride = txRunningBalance,
             )
           }
         }

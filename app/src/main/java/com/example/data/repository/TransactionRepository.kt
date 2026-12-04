@@ -9,6 +9,7 @@ import com.example.model.TransactionType
 import com.example.model.TransactionWithBalance
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 class TransactionRepository(
   private val transactionDao: TransactionDao,
@@ -34,14 +35,26 @@ class TransactionRepository(
       accountDao.getAccountById(accountId),
       transactionDao.getTransactionsChronological(accountId = accountId, currencyId = currencyId),
     ) { account: AccountEntity?, chronological: List<TransactionEntity> ->
-      val openingSigned = computeSignedOpeningBalance(account, currencyId)
-      var running = openingSigned
-      val computed = chronological.map { tx ->
-        running += if (tx.type == TransactionType.CREDIT) tx.amount else -tx.amount
-        TransactionWithBalance(transaction = tx, runningBalance = running)
-      }
-      computed.reversed()
+      computeRunningBalances(
+        account = account,
+        currencyId = currencyId,
+        chronological = chronological,
+      ).reversed()
     }
+  }
+
+  /**
+   * إرجاع خريطة الرصيد التراكمي اللحظي لكل معاملة (transactionId -> runningBalance)
+   * بنفس الترتيب الزمني المعتمد في جدول كشف الحساب (timestamp ASC, id ASC).
+   */
+  suspend fun getRunningBalancesMap(
+    accountId: Long,
+    currencyId: Long? = null,
+  ): Map<Long, Double> {
+    return getTransactionsWithRunningBalance(
+      accountId = accountId,
+      currencyId = currencyId,
+    ).first().associate { it.transaction.id to it.runningBalance }
   }
 
   fun searchTransactionsByDateRange(
@@ -220,13 +233,31 @@ class TransactionRepository(
     return transactionDao.archiveTransactionsBefore(cutoffTimestamp)
   }
 
-  private fun computeSignedOpeningBalance(account: AccountEntity?, currencyId: Long?): Double {
-    if (account == null) return 0.0
-    if (currencyId != null && currencyId != account.currencyId) return 0.0
-    return if (account.openingBalanceType == TransactionType.CREDIT) {
-      account.openingBalance
-    } else {
-      -account.openingBalance
+  companion object {
+    /**
+     * احتساب الرصيد التراكمي اللحظي لكل معاملة وفق الترتيب الزمني (timestamp ASC, id ASC).
+     */
+    fun computeRunningBalances(
+      account: AccountEntity?,
+      currencyId: Long?,
+      chronological: List<TransactionEntity>,
+    ): List<TransactionWithBalance> {
+      val openingSigned = computeSignedOpeningBalance(account, currencyId)
+      var running = openingSigned
+      return chronological.map { tx ->
+        running += if (tx.type == TransactionType.CREDIT) tx.amount else -tx.amount
+        TransactionWithBalance(transaction = tx, runningBalance = running)
+      }
+    }
+
+    private fun computeSignedOpeningBalance(account: AccountEntity?, currencyId: Long?): Double {
+      if (account == null) return 0.0
+      if (currencyId != null && currencyId != account.currencyId) return 0.0
+      return if (account.openingBalanceType == TransactionType.CREDIT) {
+        account.openingBalance
+      } else {
+        -account.openingBalance
+      }
     }
   }
 }

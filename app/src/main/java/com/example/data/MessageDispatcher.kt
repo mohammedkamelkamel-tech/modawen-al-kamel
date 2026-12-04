@@ -223,6 +223,7 @@ object MessageDispatcher {
     settings: AppSettingsEntity,
     latestTransaction: TransactionEntity?,
     channel: AutoMessageChannel,
+    runningBalanceOverride: Double? = null,
   ): Boolean {
     if (channel == AutoMessageChannel.NONE) return false
     val includeDetails = channel == AutoMessageChannel.SMS_WITH_DETAILS ||
@@ -232,6 +233,7 @@ object MessageDispatcher {
       settings = settings,
       latestTransaction = latestTransaction,
       includeDetails = includeDetails,
+      runningBalanceOverride = runningBalanceOverride,
     )
     when (channel) {
       AutoMessageChannel.SMS_BALANCE,
@@ -261,6 +263,7 @@ object MessageDispatcher {
     settings: AppSettingsEntity,
     latestTransaction: TransactionEntity? = null,
     includeDetails: Boolean = true,
+    runningBalanceOverride: Double? = null,
   ): String {
     val sb = StringBuilder()
     sb.appendLine("${settings.msgIntro} ${settings.msgBusinessName}")
@@ -281,16 +284,19 @@ object MessageDispatcher {
       sb.appendLine("التاريخ: $dateStr")
     }
 
+    val effectiveBalance = runningBalanceOverride ?: account.netBalance
     val totalLine = when {
-      account.netBalance > 0.0 ->
-        "${settings.msgTotalCreditPhrase}: ${formatMoney(account.netBalance)} ${account.currencyName}"
-      account.netBalance < 0.0 ->
-        "${settings.msgTotalDebitPhrase}: ${formatMoney(abs(account.netBalance))} ${account.currencyName}"
+      effectiveBalance > BALANCE_EPSILON ->
+        "${settings.msgTotalCreditPhrase}: ${formatMoney(effectiveBalance)} ${account.currencyName}"
+      effectiveBalance < -BALANCE_EPSILON ->
+        "${settings.msgTotalDebitPhrase}: ${formatMoney(abs(effectiveBalance))} ${account.currencyName}"
       else -> "الرصيد متزن: 0 ${account.currencyName}"
     }
     sb.append(totalLine)
     return sb.toString()
   }
+
+  private const val BALANCE_EPSILON = 0.0001
 
   fun sendViaWhatsApp(
     context: Context,

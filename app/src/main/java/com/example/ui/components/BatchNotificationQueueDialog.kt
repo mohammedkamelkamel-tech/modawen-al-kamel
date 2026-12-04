@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.model.TransactionType
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.ModawenBlue
 import com.example.ui.theme.modawenColors
@@ -315,11 +316,13 @@ private fun BatchNotificationItemCard(
         }
 
         Column(horizontalAlignment = Alignment.End) {
+          val isCredit = item.latestTransaction.type == TransactionType.CREDIT
+          val txTypeLabel = if (isCredit) item.settings.creditLabel else item.settings.debitLabel
           Text(
-            text = "${formatMoney(item.latestTransaction.amount)} ${item.account.currencyName}",
+            text = "${formatMoney(item.latestTransaction.amount)} ${item.account.currencyName} ($txTypeLabel)",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = colors.accentBlue,
+            color = if (isCredit) colors.creditText else colors.debitText,
           )
           Surface(
             shape = RoundedCornerShape(8.dp),
@@ -353,7 +356,7 @@ private fun BatchNotificationItemCard(
         text = item.previewMessage,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
+        maxLines = 6,
         overflow = TextOverflow.Ellipsis,
       )
 
