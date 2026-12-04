@@ -57,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -767,10 +768,11 @@ private fun AccountsDashboardScaffold(
           )
         } else {
           LazyColumn(
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
-              .fillMaxSize()
+              .weight(1f)
+              .fillMaxWidth()
               .testTag("accounts_list"),
           ) {
             if (isSearchVisible && !data.appSettings.pinAccountsOnSearch) {
@@ -1192,87 +1194,103 @@ private fun BottomSummaryAndFabBar(
   onAddAccountClick: () -> Unit,
 ) {
   val colors = MaterialTheme.modawenColors
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .navigationBarsPadding()
-      .padding(horizontal = 10.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  Surface(
+    color = colors.bottomBarDockBg,
+    shadowElevation = 10.dp,
+    modifier = Modifier.fillMaxWidth(),
   ) {
-    // شريط الملخص السفلي
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = colors.footerSurface,
-      border = BorderStroke(1.dp, colors.cardBorder),
-      tonalElevation = if (colors.isDark) 0.dp else 2.dp,
-      modifier = Modifier
-        .weight(1f)
-        .testTag("totals_footer_bar"),
-    ) {
-      Column(
+    Column(modifier = Modifier.fillMaxWidth()) {
+      HorizontalDivider(
+        thickness = 1.dp,
+        color = colors.footerBorder,
+      )
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+          .navigationBarsPadding()
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceEvenly,
+        // شريط الملخص السفلي
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = colors.footerSurface,
+          border = BorderStroke(1.25.dp, colors.footerBorder),
+          tonalElevation = if (colors.isDark) 0.dp else 2.dp,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("totals_footer_bar"),
         ) {
-          Text(
-            text = "$debitLabel: ${formatMoney(totals.totalDebit)}",
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.debitText,
-          )
-          Text(
-            text = "$creditLabel: ${formatMoney(totals.totalCredit)}",
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.creditText,
-          )
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+              Text(
+                text = "$debitLabel: ${formatMoney(totals.totalDebit)}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.debitText,
+              )
+              Text(
+                text = "$creditLabel: ${formatMoney(totals.totalCredit)}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.creditText,
+              )
+            }
+            HorizontalDivider(
+              modifier = Modifier.padding(vertical = 4.dp),
+              thickness = 0.75.dp,
+              color = colors.footerBorder.copy(alpha = 0.65f),
+            )
+            val netText = when {
+              totals.netBalance > 0.0 -> stringResource(
+                R.string.net_balance_credit,
+                formatMoney(totals.netBalance),
+                currencyName,
+              )
+              totals.netBalance < 0.0 -> stringResource(
+                R.string.net_balance_debit,
+                formatMoney(abs(totals.netBalance)),
+                currencyName,
+              )
+              else -> stringResource(R.string.net_balance_zero, currencyName)
+            }
+            Text(
+              text = netText,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = when {
+                totals.netBalance > 0.0 -> colors.creditText
+                totals.netBalance < 0.0 -> colors.debitText
+                else -> MaterialTheme.colorScheme.onSurface
+              },
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
-        Spacer(modifier = Modifier.height(2.dp))
-        val netText = when {
-          totals.netBalance > 0.0 -> stringResource(
-            R.string.net_balance_credit,
-            formatMoney(totals.netBalance),
-            currencyName,
-          )
-          totals.netBalance < 0.0 -> stringResource(
-            R.string.net_balance_debit,
-            formatMoney(abs(totals.netBalance)),
-            currencyName,
-          )
-          else -> stringResource(R.string.net_balance_zero, currencyName)
-        }
-        Text(
-          text = netText,
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-          color = when {
-            totals.netBalance > 0.0 -> colors.creditText
-            totals.netBalance < 0.0 -> colors.debitText
-            else -> MaterialTheme.colorScheme.onSurface
-          },
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
 
-    // زر الإضافة الرئيسي بجانب شريط الملخص
-    FloatingActionButton(
-      onClick = onAddAccountClick,
-      containerColor = ModawenBlue,
-      contentColor = Color.White,
-      modifier = Modifier.testTag("add_account_fab"),
-    ) {
-      Icon(
-        imageVector = Icons.Default.PersonAdd,
-        contentDescription = stringResource(R.string.add_account_action),
-      )
+        // زر الإضافة الرئيسي بجانب شريط الملخص
+        FloatingActionButton(
+          onClick = onAddAccountClick,
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+          modifier = Modifier.testTag("add_account_fab"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.PersonAdd,
+            contentDescription = stringResource(R.string.add_account_action),
+          )
+        }
+      }
     }
   }
 }

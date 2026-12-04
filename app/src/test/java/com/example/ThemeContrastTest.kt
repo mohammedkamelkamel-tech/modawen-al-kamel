@@ -91,4 +91,91 @@ class ThemeContrastTest {
     assertEquals(ModawenFooterSurface, lightFooter)
     assertTrue("Light onSurface should stay dark", lightOnSurface.luminance() < 0.1f)
   }
+
+  @Test
+  fun darkModeAccountDetailsShowsBottomTotalsAndScrollsToNewlyAddedTransaction() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.ModawenDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val catRepo = com.example.data.repository.CategoryRepository(db.categoryDao())
+      val curRepo = com.example.data.repository.CurrencyRepository(db.currencyDao())
+      val accRepo = com.example.data.repository.AccountRepository(db.accountDao())
+      val txRepo = com.example.data.repository.TransactionRepository(db.transactionDao(), db.accountDao())
+      val setRepo = com.example.data.repository.SettingsRepository(db.settingsDao())
+
+      var accountId = 0L
+      var currencyId = 0L
+      kotlinx.coroutines.runBlocking {
+        val catId = db.categoryDao().insertCategory(com.example.model.CategoryEntity(name = "عام"))
+        currencyId = db.currencyDao().insertCurrency(com.example.model.CurrencyEntity(name = "ريال", isDefault = true))
+        setRepo.saveAppSettings(com.example.model.AppSettingsEntity())
+        accountId = accRepo.insertAccount(
+          com.example.model.AccountEntity(name = "الريمي", categoryId = catId, currencyId = currencyId)
+        )
+        // إدراج عدة عمليات أقدم لملء القائمة
+        for (i in 1..6) {
+          txRepo.insertTransaction(
+            com.example.model.TransactionEntity(
+              accountId = accountId,
+              currencyId = currencyId,
+              amount = (i * 1000).toDouble(),
+              type = com.example.model.TransactionType.DEBIT,
+              timestamp = 1_700_000_000_000L + (i * 60_000L),
+              details = "قيد قديم $i",
+            )
+          )
+        }
+      }
+
+      val vm = com.example.viewmodel.AccountDetailsViewModel(
+        accountId = accountId,
+        accountRepository = accRepo,
+        transactionRepository = txRepo,
+        currencyRepository = curRepo,
+        settingsRepository = setRepo,
+      )
+
+      composeRule.setContent {
+        ModawenAlKamelTheme(darkTheme = true, dynamicColor = false) {
+          com.example.ui.AccountDetailsScreen(
+            viewModel = vm,
+            onBack = {},
+          )
+        }
+      }
+
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.onAllNodes(androidx.compose.ui.test.hasTestTag("details_bottom_summary"))
+          .fetchSemanticsNodes().isNotEmpty()
+      }
+
+      // إضافة قيد جديد والتحقق من ظهوره الفوري في المقدمة مع بقاء شريط الإجمالي ظاهراً
+      vm.addTransaction(
+        currencyId = currencyId,
+        amount = 4500.0,
+        type = com.example.model.TransactionType.CREDIT,
+        timestamp = System.currentTimeMillis(),
+        details = "تحصيل جديد بيد محمد ثابت",
+        attachmentUri = null,
+        context = null,
+        sendAutoNotification = false,
+      )
+
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.onAllNodes(androidx.compose.ui.test.hasText("تحصيل جديد بيد محمد ثابت"))
+          .fetchSemanticsNodes().isNotEmpty()
+      }
+
+      composeRule.onNode(androidx.compose.ui.test.hasText("تحصيل جديد بيد محمد ثابت"))
+        .assertExists()
+      composeRule.onNode(androidx.compose.ui.test.hasTestTag("details_bottom_bar_dock"))
+        .assertExists()
+      composeRule.onNode(androidx.compose.ui.test.hasTestTag("details_bottom_summary"))
+        .assertExists()
+    } finally {
+      db.close()
+    }
+  }
 }

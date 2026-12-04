@@ -78,6 +78,9 @@ class AccountDetailsViewModel(
   private val _statusMessage = MutableStateFlow<String?>(null)
   val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+  private val _lastAddedTransactionId = MutableStateFlow<Long?>(null)
+  val lastAddedTransactionId: StateFlow<Long?> = _lastAddedTransactionId.asStateFlow()
+
   private val filterFlow = combine(
     _selectedCurrencyId,
     _searchQuery,
@@ -221,17 +224,35 @@ class AccountDetailsViewModel(
     if (amount <= 0.0) return
     val snapshot = (uiState.value as? UiState.Success)?.data
     viewModelScope.launch {
+      val cleanDetails = details.trim()
       val newTx = TransactionEntity(
         accountId = accountId,
         currencyId = currencyId,
         amount = amount,
         type = type,
         timestamp = timestamp,
-        details = details.trim(),
+        details = cleanDetails,
         attachmentUri = attachmentUri,
       )
       val insertedId = transactionRepository.insertTransaction(newTx)
       val savedTx = newTx.copy(id = insertedId)
+
+      // التأكد من عدم إخفاء القيد الجديد بسبب فلاتر نشطة (بحث / تاريخ / عملة مختلفة)
+      if (_selectedCurrencyId.value != null && _selectedCurrencyId.value != currencyId) {
+        _selectedCurrencyId.value = currencyId
+      }
+      val activeQuery = _searchQuery.value
+      if (activeQuery.isNotBlank() &&
+        !cleanDetails.contains(activeQuery, ignoreCase = true) &&
+        !amount.toString().contains(activeQuery)
+      ) {
+        _searchQuery.value = ""
+      }
+      val activeRange = _dateFilterRange.value
+      if (activeRange != null && timestamp !in activeRange.first..activeRange.second) {
+        _dateFilterRange.value = null
+      }
+      _lastAddedTransactionId.value = insertedId
 
       val settings = snapshot?.appSettings ?: settingsRepository.appSettings.first()
       if (context != null) {
@@ -437,10 +458,21 @@ class AccountDetailsViewModel(
           details = details,
         )
       }
-      _statusMessage.value = if (success) {
-        "تم تحويل المبلغ إلى «$targetAccountName» بنجاح"
+      if (success) {
+        if (_selectedCurrencyId.value != null && _selectedCurrencyId.value != currencyId) {
+          _selectedCurrencyId.value = currencyId
+        }
+        val latestId = withContext(Dispatchers.IO) {
+          transactionRepository.getTransactionsForAccount(accountId, _selectedCurrencyId.value)
+            .first()
+            .firstOrNull()?.id
+        }
+        if (latestId != null) {
+          _lastAddedTransactionId.value = latestId
+        }
+        _statusMessage.value = "تم تحويل المبلغ إلى «$targetAccountName» بنجاح"
       } else {
-        "تعذر إتمام عملية التحويل"
+        _statusMessage.value = "تعذر إتمام عملية التحويل"
       }
     }
   }
@@ -602,6 +634,10 @@ class AccountDetailsViewModel(
 
   fun clearStatusMessage() {
     _statusMessage.value = null
+  }
+
+  fun clearLastAddedTransactionId() {
+    _lastAddedTransactionId.value = null
   }
 
   private data class SettingsBundle(

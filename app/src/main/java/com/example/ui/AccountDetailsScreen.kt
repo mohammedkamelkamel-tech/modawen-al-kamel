@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -128,6 +129,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,6 +143,7 @@ fun AccountDetailsScreen(
   val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+  val lastAddedTransactionId by viewModel.lastAddedTransactionId.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
 
   var isSearchVisible by remember { mutableStateOf(false) }
@@ -369,13 +372,15 @@ fun AccountDetailsScreen(
               .padding(24.dp),
             contentAlignment = Alignment.Center,
           ) {
-            Text(text = state.message, color = DebitRed)
+            Text(text = state.message, color = MaterialTheme.modawenColors.debitText)
           }
         }
         is UiState.Success -> {
           val data = state.data
           AccountDetailsBody(
             data = data,
+            lastAddedTransactionId = lastAddedTransactionId,
+            onLastAddedTransactionHandled = viewModel::clearLastAddedTransactionId,
             isSearchVisible = isSearchVisible,
             onSearchQueryChange = viewModel::onSearchQueryChange,
             onCallClick = { phone ->
@@ -666,6 +671,8 @@ fun AccountDetailsScreen(
 @Composable
 private fun AccountDetailsBody(
   data: AccountDetailsUiData,
+  lastAddedTransactionId: Long?,
+  onLastAddedTransactionHandled: () -> Unit,
   isSearchVisible: Boolean,
   onSearchQueryChange: (String) -> Unit,
   onCallClick: (String) -> Unit,
@@ -683,6 +690,33 @@ private fun AccountDetailsBody(
 ) {
   val summary = data.accountSummary
   val entity = data.accountEntity
+  val listState = rememberLazyListState()
+  var highlightedTransactionId by remember { mutableStateOf<Long?>(null) }
+
+  // التمرير التلقائي المباشر وإبراز القيد الجديد فور إضافته حتى يظهر بوضوح في المقدمة
+  LaunchedEffect(lastAddedTransactionId, data.transactions) {
+    val targetId = lastAddedTransactionId ?: return@LaunchedEffect
+    val targetIndex = data.transactions.indexOfFirst { it.transaction.id == targetId }
+    if (targetIndex >= 0) {
+      highlightedTransactionId = targetId
+      listState.animateScrollToItem(index = targetIndex)
+      onLastAddedTransactionHandled()
+    }
+  }
+
+  LaunchedEffect(highlightedTransactionId) {
+    if (highlightedTransactionId != null) {
+      delay(2600)
+      highlightedTransactionId = null
+    }
+  }
+
+  LaunchedEffect(data.sortDescending) {
+    if (data.transactions.isNotEmpty()) {
+      val newestIndex = if (data.sortDescending) 0 else data.transactions.lastIndex
+      listState.animateScrollToItem(index = newestIndex)
+    }
+  }
 
   Column(modifier = modifier) {
     // ترويسة الهاتف والإجراءات السريعة
@@ -892,7 +926,8 @@ private fun AccountDetailsBody(
     if (data.transactions.isEmpty()) {
       Box(
         modifier = Modifier
-          .fillMaxSize()
+          .weight(1f)
+          .fillMaxWidth()
           .padding(24.dp),
         contentAlignment = Alignment.Center,
       ) {
@@ -918,16 +953,19 @@ private fun AccountDetailsBody(
       }
     } else {
       LazyColumn(
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        state = listState,
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-          .fillMaxSize()
+          .weight(1f)
+          .fillMaxWidth()
           .testTag("transactions_ledger_list"),
       ) {
         items(items = data.transactions, key = { it.transaction.id }) { row ->
           LedgerTransactionRow(
             row = row,
             showTime = data.showTimeInRows,
+            isHighlighted = row.transaction.id == highlightedTransactionId,
             onClick = { onTransactionClick(row.transaction) },
           )
         }
@@ -1048,12 +1086,20 @@ private fun AccountCeilingCard(
 
 @Composable
 private fun LedgerHeaderCell(text: String, modifier: Modifier = Modifier) {
+  val colors = MaterialTheme.modawenColors
   Box(
     contentAlignment = Alignment.Center,
     modifier = modifier
       .clip(RoundedCornerShape(6.dp))
       .background(ModawenBlueDark)
-      .padding(vertical = 7.dp, horizontal = 4.dp),
+      .then(
+        if (colors.isDark) {
+          Modifier.border(1.dp, colors.accentBlue.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+        } else {
+          Modifier
+        }
+      )
+      .padding(vertical = 8.dp, horizontal = 4.dp),
   ) {
     Text(
       text = text,
@@ -1069,6 +1115,7 @@ private fun LedgerHeaderCell(text: String, modifier: Modifier = Modifier) {
 private fun LedgerTransactionRow(
   row: TransactionWithBalance,
   showTime: Boolean,
+  isHighlighted: Boolean = false,
   onClick: () -> Unit,
 ) {
   val tx = row.transaction
@@ -1078,23 +1125,46 @@ private fun LedgerTransactionRow(
   }
 
   val colors = MaterialTheme.modawenColors
-  val amountBg = if (tx.type == TransactionType.CREDIT) colors.creditLedgerBg else colors.debitLedgerBg
+  val isCreditTx = tx.type == TransactionType.CREDIT
+  val amountBg = if (isCreditTx) colors.creditLedgerBg else colors.debitLedgerBg
+  val amountBorder = if (isCreditTx) {
+    colors.creditText.copy(alpha = if (colors.isDark) 0.5f else 0.25f)
+  } else {
+    colors.debitText.copy(alpha = if (colors.isDark) 0.5f else 0.25f)
+  }
   val balanceBg = when {
     row.runningBalance > 0.0 -> colors.creditLedgerBg
     row.runningBalance < 0.0 -> colors.debitLedgerBg
     else -> MaterialTheme.colorScheme.surfaceVariant
+  }
+  val balanceBorder = when {
+    row.runningBalance > 0.0 -> colors.creditText.copy(alpha = if (colors.isDark) 0.5f else 0.25f)
+    row.runningBalance < 0.0 -> colors.debitText.copy(alpha = if (colors.isDark) 0.5f else 0.25f)
+    else -> colors.cardBorder
   }
   val balanceTextColor = if (row.runningBalance == 0.0) {
     MaterialTheme.colorScheme.onSurface
   } else {
     colors.ledgerCellText
   }
+  val neutralCellBorder = colors.cardBorder.copy(alpha = if (colors.isDark) 0.9f else 0.65f)
+  val cellShape = RoundedCornerShape(6.dp)
 
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .height(IntrinsicSize.Min)
-      .clip(RoundedCornerShape(6.dp))
+      .clip(RoundedCornerShape(8.dp))
+      .then(
+        if (isHighlighted) {
+          Modifier
+            .background(colors.accentBlue.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+            .border(2.dp, colors.accentBlue, RoundedCornerShape(8.dp))
+            .padding(2.dp)
+        } else {
+          Modifier
+        }
+      )
       .clickable(onClick = onClick)
       .testTag("ledger_row_${tx.id}"),
     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1105,13 +1175,15 @@ private fun LedgerTransactionRow(
       modifier = Modifier
         .weight(1.05f)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(6.dp))
-        .background(MaterialTheme.colorScheme.surface)
+        .clip(cellShape)
+        .background(colors.ledgerNeutralCellBg)
+        .border(1.dp, neutralCellBorder, cellShape)
         .padding(horizontal = 4.dp, vertical = 10.dp),
     ) {
       Text(
         text = dateStr,
         style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (colors.isDark) FontWeight.Medium else FontWeight.Normal,
         textAlign = TextAlign.Center,
         color = MaterialTheme.colorScheme.onSurface,
       )
@@ -1123,8 +1195,9 @@ private fun LedgerTransactionRow(
       modifier = Modifier
         .weight(0.9f)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(6.dp))
+        .clip(cellShape)
         .background(amountBg)
+        .border(1.dp, amountBorder, cellShape)
         .padding(horizontal = 4.dp, vertical = 10.dp),
     ) {
       Text(
@@ -1142,8 +1215,9 @@ private fun LedgerTransactionRow(
       modifier = Modifier
         .weight(1.25f)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(6.dp))
-        .background(MaterialTheme.colorScheme.surface)
+        .clip(cellShape)
+        .background(colors.ledgerNeutralCellBg)
+        .border(1.dp, neutralCellBorder, cellShape)
         .padding(horizontal = 6.dp, vertical = 10.dp),
     ) {
       Row(
@@ -1162,6 +1236,7 @@ private fun LedgerTransactionRow(
         Text(
           text = tx.details.ifBlank { "-" },
           style = MaterialTheme.typography.bodyMedium,
+          fontWeight = if (colors.isDark) FontWeight.Medium else FontWeight.Normal,
           textAlign = TextAlign.Center,
           color = MaterialTheme.colorScheme.onSurface,
         )
@@ -1174,8 +1249,9 @@ private fun LedgerTransactionRow(
       modifier = Modifier
         .weight(0.95f)
         .fillMaxHeight()
-        .clip(RoundedCornerShape(6.dp))
+        .clip(cellShape)
         .background(balanceBg)
+        .border(1.dp, balanceBorder, cellShape)
         .padding(horizontal = 4.dp, vertical = 10.dp),
     ) {
       Text(
@@ -1197,85 +1273,103 @@ private fun AccountDetailsBottomBar(
   onAddTransactionClick: () -> Unit,
 ) {
   val colors = MaterialTheme.modawenColors
-  Row(
+  Surface(
+    color = colors.bottomBarDockBg,
+    shadowElevation = 10.dp,
     modifier = Modifier
       .fillMaxWidth()
-      .navigationBarsPadding()
-      .padding(horizontal = 10.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+      .testTag("details_bottom_bar_dock"),
   ) {
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = colors.footerSurface,
-      border = BorderStroke(1.dp, colors.cardBorder),
-      tonalElevation = if (colors.isDark) 0.dp else 2.dp,
-      modifier = Modifier
-        .weight(1f)
-        .testTag("details_bottom_summary"),
-    ) {
-      Column(
+    Column(modifier = Modifier.fillMaxWidth()) {
+      HorizontalDivider(
+        thickness = 1.dp,
+        color = colors.footerBorder,
+      )
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+          .navigationBarsPadding()
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceEvenly,
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = colors.footerSurface,
+          border = BorderStroke(1.25.dp, colors.footerBorder),
+          tonalElevation = if (colors.isDark) 0.dp else 2.dp,
+          modifier = Modifier
+            .weight(1f)
+            .testTag("details_bottom_summary"),
         ) {
-          Text(
-            text = "$debitLabel: ${formatMoney(summary.totalDebit)}",
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.debitText,
-          )
-          Text(
-            text = "$creditLabel: ${formatMoney(summary.totalCredit)}",
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.creditText,
-          )
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+              Text(
+                text = "$debitLabel: ${formatMoney(summary.totalDebit)}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.debitText,
+              )
+              Text(
+                text = "$creditLabel: ${formatMoney(summary.totalCredit)}",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.creditText,
+              )
+            }
+            HorizontalDivider(
+              modifier = Modifier.padding(vertical = 4.dp),
+              thickness = 0.75.dp,
+              color = colors.footerBorder.copy(alpha = 0.65f),
+            )
+            val netText = when {
+              summary.netBalance > 0.0 -> stringResource(
+                R.string.net_balance_credit,
+                formatMoney(summary.netBalance),
+                summary.currencyName,
+              )
+              summary.netBalance < 0.0 -> stringResource(
+                R.string.net_balance_debit,
+                formatMoney(abs(summary.netBalance)),
+                summary.currencyName,
+              )
+              else -> stringResource(R.string.net_balance_zero, summary.currencyName)
+            }
+            Text(
+              text = netText,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = when {
+                summary.netBalance > 0.0 -> colors.creditText
+                summary.netBalance < 0.0 -> colors.debitText
+                else -> MaterialTheme.colorScheme.onSurface
+              },
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
-        Spacer(modifier = Modifier.height(2.dp))
-        val netText = when {
-          summary.netBalance > 0.0 -> stringResource(
-            R.string.net_balance_credit,
-            formatMoney(summary.netBalance),
-            summary.currencyName,
-          )
-          summary.netBalance < 0.0 -> stringResource(
-            R.string.net_balance_debit,
-            formatMoney(abs(summary.netBalance)),
-            summary.currencyName,
-          )
-          else -> stringResource(R.string.net_balance_zero, summary.currencyName)
-        }
-        Text(
-          text = netText,
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-          color = when {
-            summary.netBalance > 0.0 -> colors.creditText
-            summary.netBalance < 0.0 -> colors.debitText
-            else -> MaterialTheme.colorScheme.onSurface
-          },
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
 
-    FloatingActionButton(
-      onClick = onAddTransactionClick,
-      containerColor = ModawenBlue,
-      contentColor = Color.White,
-      modifier = Modifier.testTag("details_add_tx_fab"),
-    ) {
-      Icon(
-        imageVector = Icons.Default.NoteAdd,
-        contentDescription = stringResource(R.string.add_transaction_action),
-      )
+        FloatingActionButton(
+          onClick = onAddTransactionClick,
+          containerColor = ModawenBlue,
+          contentColor = Color.White,
+          modifier = Modifier.testTag("details_add_tx_fab"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.NoteAdd,
+            contentDescription = stringResource(R.string.add_transaction_action),
+          )
+        }
+      }
     }
   }
 }

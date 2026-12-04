@@ -84,8 +84,10 @@ import com.example.model.TransactionType
 import com.example.ui.theme.ModawenBlue
 import com.example.ui.theme.modawenColors
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -363,6 +365,9 @@ fun TransactionFormDialog(
   }
   var selectedTimestamp by remember(existingTransaction) {
     mutableLongStateOf(existingTransaction?.timestamp ?: System.currentTimeMillis())
+  }
+  var userPickedCustomDate by remember(existingTransaction) {
+    mutableStateOf(existingTransaction != null)
   }
   var attachmentUri by remember(existingTransaction) {
     mutableStateOf(existingTransaction?.attachmentUri)
@@ -820,11 +825,16 @@ fun TransactionFormDialog(
             Button(
               onClick = {
                 if (parsedAmount != null && parsedAmount > 0.0) {
+                  val effectiveTimestamp = if (!isEditing && !userPickedCustomDate) {
+                    System.currentTimeMillis()
+                  } else {
+                    selectedTimestamp
+                  }
                   onSaveAndExit(
                     selectedCurrencyId,
                     parsedAmount,
                     txType,
-                    selectedTimestamp,
+                    effectiveTimestamp,
                     details,
                     attachmentUri,
                   )
@@ -844,17 +854,24 @@ fun TransactionFormDialog(
             Button(
               onClick = {
                 if (parsedAmount != null && parsedAmount > 0.0) {
+                  val effectiveTimestamp = if (!isEditing && !userPickedCustomDate) {
+                    System.currentTimeMillis()
+                  } else {
+                    selectedTimestamp
+                  }
                   onSaveAndAddAnother(
                     selectedCurrencyId,
                     parsedAmount,
                     txType,
-                    selectedTimestamp,
+                    effectiveTimestamp,
                     details,
                     attachmentUri,
                   )
                   amountText = ""
                   details = ""
                   attachmentUri = null
+                  selectedTimestamp = System.currentTimeMillis()
+                  userPickedCustomDate = false
                 }
               },
               enabled = isValid,
@@ -887,7 +904,8 @@ fun TransactionFormDialog(
         TextButton(
           onClick = {
             datePickerState.selectedDateMillis?.let { picked ->
-              selectedTimestamp = picked
+              selectedTimestamp = mergePickedDateWithCurrentTime(picked)
+              userPickedCustomDate = true
             }
             showDatePicker = false
           }
@@ -904,6 +922,22 @@ fun TransactionFormDialog(
       DatePicker(state = datePickerState)
     }
   }
+}
+
+private fun mergePickedDateWithCurrentTime(pickedUtcMillis: Long): Long {
+  val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+    timeInMillis = pickedUtcMillis
+  }
+  val nowLocal = Calendar.getInstance()
+  return Calendar.getInstance().apply {
+    set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+    set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+    set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+    set(Calendar.HOUR_OF_DAY, nowLocal.get(Calendar.HOUR_OF_DAY))
+    set(Calendar.MINUTE, nowLocal.get(Calendar.MINUTE))
+    set(Calendar.SECOND, nowLocal.get(Calendar.SECOND))
+    set(Calendar.MILLISECOND, nowLocal.get(Calendar.MILLISECOND))
+  }.timeInMillis
 }
 
 @Composable
