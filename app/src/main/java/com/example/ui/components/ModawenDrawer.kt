@@ -148,23 +148,12 @@ fun ModawenDrawerSheet(
           verticalArrangement = Arrangement.spacedBy(10.dp),
           horizontalAlignment = Alignment.Start,
         ) {
-          Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-              .size(72.dp)
-              .clip(CircleShape)
-              .background(Color.White)
-              .padding(4.dp),
-          ) {
-            Image(
-              painter = painterResource(id = R.drawable.ic_launcher_art_1794847073124),
-              contentDescription = stringResource(R.string.app_name),
-              contentScale = ContentScale.Crop,
-              modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape),
-            )
-          }
+          Image(
+            painter = painterResource(id = R.drawable.ic_app_logo),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(76.dp),
+          )
 
           Text(
             text = stringResource(R.string.app_name),

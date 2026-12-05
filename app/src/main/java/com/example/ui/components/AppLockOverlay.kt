@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,8 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -98,18 +101,31 @@ fun AppLockOverlay(
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Box(
-          contentAlignment = Alignment.Center,
-          modifier = Modifier
-            .size(72.dp)
-            .clip(CircleShape)
-            .background(colors.blueContainer),
+          contentAlignment = Alignment.BottomEnd,
+          modifier = Modifier.size(92.dp),
         ) {
-          Icon(
-            imageVector = if (settings.isFingerprintEnabled) Icons.Default.Fingerprint else Icons.Default.Lock,
-            contentDescription = null,
-            tint = colors.accentBlue,
-            modifier = Modifier.size(38.dp),
+          Image(
+            painter = painterResource(id = R.drawable.ic_app_logo),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+              .size(88.dp)
+              .align(Alignment.Center),
           )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(30.dp)
+              .clip(CircleShape)
+              .background(colors.blueContainer),
+          ) {
+            Icon(
+              imageVector = if (settings.isFingerprintEnabled) Icons.Default.Fingerprint else Icons.Default.Lock,
+              contentDescription = null,
+              tint = colors.accentBlue,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
 
         Text(
