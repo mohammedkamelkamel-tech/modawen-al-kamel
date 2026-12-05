@@ -47,7 +47,13 @@ data class AppSettingsEntity(
   val businessAddressAr: String = "",
   val businessAddressEn: String = "",
   val businessPhone: String = "",
+  val businessEmail: String = "",
   val businessLogoUri: String? = null,
+  val isLogoHidden: Boolean = false,
+  val signatureEnabled: Boolean = false,
+  val signatureUri: String? = null,
+  val stampEnabled: Boolean = false,
+  val stampUri: String? = null,
   // الإغلاق السنوي
   val lastAnnualClosingAt: Long? = null,
 )

@@ -2,12 +2,17 @@ package com.example.data
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.model.AccountSummary
 import com.example.model.AppSettingsEntity
 import com.example.model.LedgerTotals
@@ -21,6 +26,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.min
 
 enum class ReportType(val titleAr: String, val isAccountLevel: Boolean = false) {
   TOTAL_AMOUNTS("إجمالي المبالغ"),
@@ -52,14 +58,38 @@ data class ReportRequest(
   val endTimestamp: Long? = null,
 )
 
-private data class ReportRowData(
+internal data class ReportRowData(
   val col1: String,
   val col2: String,
   val col3: String,
   val col4: String,
 )
 
+private data class PdfTableSpec(
+  val headers: List<String>,
+  val rows: List<ReportRowData>,
+  val columnWeights: List<Float>,
+  val columnAlignments: List<Paint.Align>,
+)
+
+private data class PdfTotalsSpec(
+  val totalCredit: Double,
+  val totalDebit: Double,
+  val netBalance: Double,
+  val currencyName: String,
+)
+
 object ReportExporter {
+
+  private const val PAGE_WIDTH = 595
+  private const val PAGE_HEIGHT = 842
+  private const val MARGIN_X = 24f
+  private const val TABLE_WIDTH = PAGE_WIDTH - (MARGIN_X * 2f)
+  private const val HEADER_ROW_HEIGHT = 24f
+  private const val DATA_ROW_HEIGHT = 22f
+  private const val FOOTER_LINE_Y = PAGE_HEIGHT - 36f
+  private const val SUMMARY_BOX_HEIGHT = 42f
+  private const val SIGN_STAMP_HEIGHT = 94f
 
   fun generateDashboardPdfReport(
     context: Context,
@@ -69,12 +99,13 @@ object ReportExporter {
     totals: LedgerTotals,
     settings: AppSettingsEntity,
     currencyName: String,
+    categoryName: String? = null,
   ): File {
     val sortedAccounts = sortAccounts(accounts, request.sortOption)
     val accountMap = sortedAccounts.associateBy { it.id }
     val filteredTx = transactions.filter { it.accountId in accountMap.keys }
 
-    val (headers, rows) = buildDashboardTable(
+    val tableSpec = buildDashboardTableSpec(
       request = request,
       accounts = sortedAccounts,
       transactions = filteredTx,
@@ -86,13 +117,29 @@ object ReportExporter {
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val file = File(exportsDir, "modawen_report_$timestamp.pdf")
 
-    writeTablePdf(
+    val reportTitle = buildDashboardReportTitle(
+      reportType = request.reportType,
+      categoryName = categoryName,
+      currencyName = currencyName,
+    )
+    val subtitleParts = buildList {
+      val range = formatRangeLabel(request.startTimestamp, request.endTimestamp)
+      if (range.isNotBlank()) add(range)
+      if (!categoryName.isNullOrBlank()) add("العملة: $currencyName")
+    }
+
+    writeBrandedTablePdf(
+      context = context,
       file = file,
-      reportTitle = "${request.reportType.titleAr} — $currencyName",
-      dateRangeLabel = formatRangeLabel(request.startTimestamp, request.endTimestamp),
-      headers = headers,
-      rows = rows,
-      footerText = "الإجمالي — ${settings.creditLabel}: ${formatNumber(totals.totalCredit)} | ${settings.debitLabel}: ${formatNumber(totals.totalDebit)} | الصافي: ${formatNetText(totals.netBalance, settings, currencyName)}",
+      reportTitle = reportTitle,
+      subtitleText = subtitleParts.joinToString("  •  "),
+      tableSpec = tableSpec,
+      totalsSpec = PdfTotalsSpec(
+        totalCredit = totals.totalCredit,
+        totalDebit = totals.totalDebit,
+        netBalance = totals.netBalance,
+        currencyName = currencyName,
+      ),
       settings = settings,
     )
     return file
@@ -110,7 +157,7 @@ object ReportExporter {
     val accountMap = sortedAccounts.associateBy { it.id }
     val filteredTx = transactions.filter { it.accountId in accountMap.keys }
 
-    val (headers, rows) = buildDashboardTable(
+    val tableSpec = buildDashboardTableSpec(
       request = request,
       accounts = sortedAccounts,
       transactions = filteredTx,
@@ -125,8 +172,8 @@ object ReportExporter {
     val sb = StringBuilder()
     sb.append('\uFEFF')
     sb.append("${escapeCsv(request.reportType.titleAr)},${escapeCsv(formatRangeLabel(request.startTimestamp, request.endTimestamp))}\n")
-    sb.append(headers.joinToString(",") { escapeCsv(it) }).append('\n')
-    rows.forEach { row ->
+    sb.append(tableSpec.headers.joinToString(",") { escapeCsv(it) }).append('\n')
+    tableSpec.rows.forEach { row ->
       sb.append(
         listOf(row.col1, row.col2, row.col3, row.col4).joinToString(",") { escapeCsv(it) }
       ).append('\n')
@@ -164,7 +211,7 @@ object ReportExporter {
     settings: AppSettingsEntity,
   ): File {
     val filtered = filterAccountTransactions(transactions, request)
-    val (headers, rows) = buildAccountStatementTable(
+    val tableSpec = buildAccountStatementTableSpec(
       request = request,
       transactions = filtered,
       settings = settings,
@@ -174,13 +221,26 @@ object ReportExporter {
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val file = File(exportsDir, "statement_${account.id}_$timestamp.pdf")
 
-    writeTablePdf(
+    val subtitleParts = buildList {
+      if (account.phoneNumber.isNotBlank()) add("الهاتف: ${account.phoneNumber}")
+      add("العملة: ${account.currencyName}")
+      if (account.categoryName.isNotBlank()) add("التصنيف: ${account.categoryName}")
+      val range = formatRangeLabel(request.startTimestamp, request.endTimestamp)
+      if (range.isNotBlank()) add(range)
+    }
+
+    writeBrandedTablePdf(
+      context = context,
       file = file,
-      reportTitle = "${request.reportType.titleAr}: ${account.name} (${account.currencyName})",
-      dateRangeLabel = formatRangeLabel(request.startTimestamp, request.endTimestamp),
-      headers = headers,
-      rows = rows,
-      footerText = "${settings.creditLabel}: ${formatNumber(account.totalCredit)} | ${settings.debitLabel}: ${formatNumber(account.totalDebit)} | الرصيد: ${formatNetText(account.netBalance, settings, account.currencyName)}",
+      reportTitle = "${request.reportType.titleAr} - ${account.name}",
+      subtitleText = subtitleParts.joinToString("  •  "),
+      tableSpec = tableSpec,
+      totalsSpec = PdfTotalsSpec(
+        totalCredit = account.totalCredit,
+        totalDebit = account.totalDebit,
+        netBalance = account.netBalance,
+        currencyName = account.currencyName,
+      ),
       settings = settings,
     )
     return file
@@ -194,7 +254,7 @@ object ReportExporter {
     settings: AppSettingsEntity,
   ): File {
     val filtered = filterAccountTransactions(transactions, request)
-    val (headers, rows) = buildAccountStatementTable(
+    val tableSpec = buildAccountStatementTableSpec(
       request = request,
       transactions = filtered,
       settings = settings,
@@ -207,8 +267,8 @@ object ReportExporter {
     val sb = StringBuilder()
     sb.append('\uFEFF')
     sb.append("الحساب,${escapeCsv(account.name)},العملة,${escapeCsv(account.currencyName)}\n")
-    sb.append(headers.joinToString(",") { escapeCsv(it) }).append('\n')
-    rows.forEach { row ->
+    sb.append(tableSpec.headers.joinToString(",") { escapeCsv(it) }).append('\n')
+    tableSpec.rows.forEach { row ->
       sb.append(
         listOf(row.col1, row.col2, row.col3, row.col4).joinToString(",") { escapeCsv(it) }
       ).append('\n')
@@ -258,13 +318,52 @@ object ReportExporter {
     context.startActivity(chooser)
   }
 
-  private fun buildDashboardTable(
+  internal fun buildDashboardReportTitle(
+    reportType: ReportType,
+    categoryName: String?,
+    currencyName: String,
+  ): String {
+    val cleanCategory = categoryName?.trim().orEmpty()
+    return if (cleanCategory.isNotEmpty()) {
+      "${reportType.titleAr} - $cleanCategory"
+    } else {
+      "${reportType.titleAr} - $currencyName"
+    }
+  }
+
+  internal fun buildTotalAmountsRows(
+    accounts: List<AccountSummary>,
+    transactions: List<TransactionEntity>,
+    settings: AppSettingsEntity,
+  ): List<ReportRowData> {
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val latestTimestampByAccount = transactions
+      .groupBy { it.accountId }
+      .mapValues { (_, list) -> list.maxOf { it.timestamp } }
+
+    return accounts.map { acc ->
+      val typeLabel = when {
+        acc.netBalance > 0.0001 -> settings.creditLabel
+        acc.netBalance < -0.0001 -> settings.debitLabel
+        else -> "متزن"
+      }
+      val lastDate = latestTimestampByAccount[acc.id]?.let { dateFmt.format(Date(it)) } ?: "-"
+      ReportRowData(
+        col1 = acc.name,
+        col2 = formatNumber(abs(acc.netBalance)),
+        col3 = typeLabel,
+        col4 = lastDate,
+      )
+    }
+  }
+
+  private fun buildDashboardTableSpec(
     request: ReportRequest,
     accounts: List<AccountSummary>,
     transactions: List<TransactionEntity>,
     accountMap: Map<Long, AccountSummary>,
     settings: AppSettingsEntity,
-  ): Pair<List<String>, List<ReportRowData>> {
+  ): PdfTableSpec {
     val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
 
@@ -272,20 +371,20 @@ object ReportExporter {
       ReportType.TOTAL_AMOUNTS,
       ReportType.ACCOUNT_STATEMENT,
       -> {
-        val headers = listOf("الحساب", settings.creditLabel, settings.debitLabel, "الصافي")
-        val rows = accounts.map { acc ->
-          ReportRowData(
-            col1 = acc.name,
-            col2 = formatNumber(acc.totalCredit),
-            col3 = formatNumber(acc.totalDebit),
-            col4 = formatNetText(acc.netBalance, settings, ""),
-          )
-        }
-        headers to rows
+        PdfTableSpec(
+          headers = listOf("اسم الحساب", "الرصيد", "نوع الحساب", "التاريخ"),
+          rows = buildTotalAmountsRows(accounts, transactions, settings),
+          columnWeights = listOf(0.39f, 0.24f, 0.17f, 0.20f),
+          columnAlignments = listOf(
+            Paint.Align.RIGHT,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+          ),
+        )
       }
 
       ReportType.ALL_DETAILS -> {
-        val headers = listOf("التاريخ", "الحساب", "المبلغ والنوع", "التفاصيل")
         val orderedTx = when (request.sortOption) {
           ReportSortOption.ALPHABETICAL -> transactions.sortedBy { accountMap[it.accountId]?.name.orEmpty() }
           ReportSortOption.HIGHEST_CREDIT -> transactions.sortedByDescending { if (it.type == TransactionType.CREDIT) it.amount else 0.0 }
@@ -296,20 +395,29 @@ object ReportExporter {
           val accName = accountMap[tx.accountId]?.name ?: "-"
           val typeTag = if (tx.type == TransactionType.CREDIT) settings.creditLabel else settings.debitLabel
           ReportRowData(
-            col1 = dateFmt.format(Date(tx.timestamp)),
-            col2 = accName,
-            col3 = "${formatNumber(tx.amount)} ($typeTag)",
-            col4 = tx.details.ifBlank { "-" },
+            col1 = accName,
+            col2 = "${formatNumber(tx.amount)} ($typeTag)",
+            col3 = tx.details.ifBlank { "-" },
+            col4 = dateFmt.format(Date(tx.timestamp)),
           )
         }
-        headers to rows
+        PdfTableSpec(
+          headers = listOf("اسم الحساب", "المبلغ والنوع", "التفاصيل", "التاريخ"),
+          rows = rows,
+          columnWeights = listOf(0.27f, 0.21f, 0.34f, 0.18f),
+          columnAlignments = listOf(
+            Paint.Align.RIGHT,
+            Paint.Align.CENTER,
+            Paint.Align.RIGHT,
+            Paint.Align.CENTER,
+          ),
+        )
       }
 
       ReportType.MONTHLY_TOTALS,
       ReportType.CATEGORY_MONTHLY,
       ReportType.ACCOUNT_STATEMENT_MONTHLY,
       -> {
-        val headers = listOf("الشهر", settings.creditLabel, settings.debitLabel, "صافي الشهر")
         val grouped = transactions.groupBy { monthFmt.format(Date(it.timestamp)) }
           .toSortedMap(compareByDescending { it })
         val rows = grouped.map { (month, txList) ->
@@ -322,11 +430,20 @@ object ReportExporter {
             col4 = formatNetText(credit - debit, settings, ""),
           )
         }
-        headers to rows
+        PdfTableSpec(
+          headers = listOf("الشهر", settings.creditLabel, settings.debitLabel, "صافي الشهر"),
+          rows = rows,
+          columnWeights = listOf(0.22f, 0.25f, 0.25f, 0.28f),
+          columnAlignments = listOf(
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+          ),
+        )
       }
 
       ReportType.CATEGORIES_AND_CURRENCIES -> {
-        val headers = listOf("التصنيف والعملة", settings.creditLabel, settings.debitLabel, "الصافي")
         val grouped = accounts.groupBy { "${it.categoryName} (${it.currencyName})" }
         val rows = grouped.map { (groupTitle, accList) ->
           val credit = accList.sumOf { it.totalCredit }
@@ -338,19 +455,28 @@ object ReportExporter {
             col4 = formatNetText(credit - debit, settings, ""),
           )
         }
-        headers to rows
+        PdfTableSpec(
+          headers = listOf("التصنيف والعملة", settings.creditLabel, settings.debitLabel, "الصافي"),
+          rows = rows,
+          columnWeights = listOf(0.35f, 0.21f, 0.21f, 0.23f),
+          columnAlignments = listOf(
+            Paint.Align.RIGHT,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+            Paint.Align.CENTER,
+          ),
+        )
       }
     }
   }
 
-  private fun buildAccountStatementTable(
+  private fun buildAccountStatementTableSpec(
     request: ReportRequest,
     transactions: List<TransactionWithBalance>,
     settings: AppSettingsEntity,
-  ): Pair<List<String>, List<ReportRowData>> {
+  ): PdfTableSpec {
     if (request.reportType == ReportType.ACCOUNT_STATEMENT_MONTHLY) {
       val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US)
-      val headers = listOf("الشهر", settings.creditLabel, settings.debitLabel, "صافي الشهر")
       val grouped = transactions.groupBy { monthFmt.format(Date(it.transaction.timestamp)) }
         .toSortedMap(compareByDescending { it })
       val rows = grouped.map { (month, items) ->
@@ -363,11 +489,20 @@ object ReportExporter {
           col4 = formatNetText(credit - debit, settings, ""),
         )
       }
-      return headers to rows
+      return PdfTableSpec(
+        headers = listOf("الشهر", settings.creditLabel, settings.debitLabel, "صافي الشهر"),
+        rows = rows,
+        columnWeights = listOf(0.22f, 0.25f, 0.25f, 0.28f),
+        columnAlignments = listOf(
+          Paint.Align.CENTER,
+          Paint.Align.CENTER,
+          Paint.Align.CENTER,
+          Paint.Align.CENTER,
+        ),
+      )
     }
 
-    val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-    val headers = listOf("التاريخ", "المبلغ", "التفاصيل", "الرصيد")
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     val rows = transactions.map { row ->
       val tx = row.transaction
       val typeLabel = if (tx.type == TransactionType.CREDIT) settings.creditLabel else settings.debitLabel
@@ -378,7 +513,17 @@ object ReportExporter {
         col4 = formatNetText(row.runningBalance, settings, ""),
       )
     }
-    return headers to rows
+    return PdfTableSpec(
+      headers = listOf("التاريخ", "المبلغ", "التفاصيل", "الرصيد"),
+      rows = rows,
+      columnWeights = listOf(0.18f, 0.21f, 0.37f, 0.24f),
+      columnAlignments = listOf(
+        Paint.Align.CENTER,
+        Paint.Align.CENTER,
+        Paint.Align.RIGHT,
+        Paint.Align.CENTER,
+      ),
+    )
   }
 
   private fun filterAccountTransactions(
@@ -415,109 +560,601 @@ object ReportExporter {
     }
   }
 
-  private fun writeTablePdf(
+  /**
+   * مولّد تقارير PDF المطابق لبنية وتصميم التطبيق الأصلي:
+   * - ترويسة ثلاثية (بيانات عربي يمين + شعار دائري وسط + بيانات إنجليزي يسار) تتكرر أعلى كل صفحة
+   * - عنوان تقرير أزرق مسطّر في المنتصف
+   * - جدول شبكي بحدود كاملة ورأس رمادي وعناوين زرقاء
+   * - صندوق إجماليات دقيق (له / عليه / الصافي)
+   * - إدراج التوقيع والختم في ذيل الصفحة الأخيرة عند تفعيلهما
+   * - تذييل سفلي في كل صفحة يتضمن التاريخ ورقم الصفحة (1 / N)
+   */
+  private fun writeBrandedTablePdf(
+    context: Context,
     file: File,
     reportTitle: String,
-    dateRangeLabel: String,
-    headers: List<String>,
-    rows: List<ReportRowData>,
-    footerText: String,
+    subtitleText: String,
+    tableSpec: PdfTableSpec,
+    totalsSpec: PdfTotalsSpec,
     settings: AppSettingsEntity,
   ) {
-    val pdf = PdfDocument()
-    val pageWidth = 595
-    val pageHeight = 842
-    var pageNumber = 1
-    var pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
-    var page = pdf.startPage(pageInfo)
-    var canvas: Canvas = page.canvas
+    val logoBitmap = if (settings.isLogoHidden && settings.businessLogoUri.isNullOrBlank()) {
+      null
+    } else {
+      ProfileBrandingStore.loadBitmap(
+        context = context,
+        pathOrUri = settings.businessLogoUri,
+        fallbackResId = if (settings.isLogoHidden) null else R.drawable.ic_app_logo,
+        maxDimensionPx = 256,
+      )
+    }
+    val signatureBitmap = if (settings.signatureEnabled && !settings.signatureUri.isNullOrBlank()) {
+      ProfileBrandingStore.loadBitmap(context, settings.signatureUri, maxDimensionPx = 420)
+    } else {
+      null
+    }
+    val stampBitmap = if (settings.stampEnabled && !settings.stampUri.isNullOrBlank()) {
+      ProfileBrandingStore.loadBitmap(context, settings.stampUri, maxDimensionPx = 320)
+    } else {
+      null
+    }
 
-    val headerPaint = Paint().apply {
-      color = Color.rgb(3, 155, 229)
+    val tableTopY = if (subtitleText.isNotBlank()) 126f else 112f
+    val maxTableBottomY = FOOTER_LINE_Y - 12f
+    val rowsPerPage = ((maxTableBottomY - tableTopY - HEADER_ROW_HEIGHT) / DATA_ROW_HEIGHT)
+      .toInt()
+      .coerceAtLeast(1)
+
+    val rowPages: MutableList<List<ReportRowData>> = if (tableSpec.rows.isEmpty()) {
+      mutableListOf(emptyList())
+    } else {
+      tableSpec.rows.chunked(rowsPerPage).toMutableList()
+    }
+
+    val hasSignOrStamp = signatureBitmap != null || stampBitmap != null
+    val extraFooterNeeded = SUMMARY_BOX_HEIGHT + 14f + if (hasSignOrStamp) SIGN_STAMP_HEIGHT + 10f else 0f
+    val lastPageUsedY = tableTopY + HEADER_ROW_HEIGHT + (rowPages.last().size * DATA_ROW_HEIGHT)
+    val needsExtraFooterPage = (lastPageUsedY + extraFooterNeeded) > maxTableBottomY
+    val totalPages = rowPages.size + if (needsExtraFooterPage) 1 else 0
+
+    val colWidths = tableSpec.columnWeights.map { it * TABLE_WIDTH }
+    // إحداثيات الأعمدة من اليمين إلى اليسار (RTL)
+    val colBounds = mutableListOf<Pair<Float, Float>>()
+    var cursorRight = PAGE_WIDTH - MARGIN_X
+    for (width in colWidths) {
+      val left = cursorRight - width
+      colBounds += left to cursorRight
+      cursorRight = left
+    }
+
+    val printDate = SimpleDateFormat("dd-MM-yyyy", Locale.US).format(Date())
+    val pdf = PdfDocument()
+
+    try {
+      rowPages.forEachIndexed { pageIndex, pageRows ->
+        val pageNum = pageIndex + 1
+        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
+        val page = pdf.startPage(pageInfo)
+        val canvas = page.canvas
+
+        drawPageHeader(
+          canvas = canvas,
+          settings = settings,
+          logoBitmap = logoBitmap,
+          reportTitle = reportTitle,
+          subtitleText = subtitleText,
+        )
+
+        var y = tableTopY
+        drawTableHeaderRow(
+          canvas = canvas,
+          headers = tableSpec.headers,
+          colBounds = colBounds,
+          topY = y,
+        )
+        y += HEADER_ROW_HEIGHT
+
+        if (pageRows.isEmpty()) {
+          drawEmptyTableRow(canvas = canvas, topY = y)
+          y += DATA_ROW_HEIGHT
+        } else {
+          pageRows.forEach { row ->
+            drawTableDataRow(
+              canvas = canvas,
+              row = row,
+              colBounds = colBounds,
+              alignments = tableSpec.columnAlignments,
+              topY = y,
+            )
+            y += DATA_ROW_HEIGHT
+          }
+        }
+
+        val isLastRowPage = pageIndex == rowPages.lastIndex
+        if (isLastRowPage && !needsExtraFooterPage) {
+          y += 12f
+          y = drawTotalsSummaryBox(
+            canvas = canvas,
+            totalsSpec = totalsSpec,
+            settings = settings,
+            topY = y,
+          )
+          if (hasSignOrStamp) {
+            drawSignatureAndStampBlock(
+              canvas = canvas,
+              signatureBitmap = signatureBitmap,
+              stampBitmap = stampBitmap,
+              topY = y + 10f,
+            )
+          }
+        }
+
+        drawPageFooter(
+          canvas = canvas,
+          printDate = printDate,
+          pageNumber = pageNum,
+          totalPages = totalPages,
+          currencyName = totalsSpec.currencyName,
+        )
+        pdf.finishPage(page)
+      }
+
+      if (needsExtraFooterPage) {
+        val pageNum = totalPages
+        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNum).create()
+        val page = pdf.startPage(pageInfo)
+        val canvas = page.canvas
+
+        drawPageHeader(
+          canvas = canvas,
+          settings = settings,
+          logoBitmap = logoBitmap,
+          reportTitle = reportTitle,
+          subtitleText = subtitleText,
+        )
+
+        var y = tableTopY
+        y = drawTotalsSummaryBox(
+          canvas = canvas,
+          totalsSpec = totalsSpec,
+          settings = settings,
+          topY = y,
+        )
+        if (hasSignOrStamp) {
+          drawSignatureAndStampBlock(
+            canvas = canvas,
+            signatureBitmap = signatureBitmap,
+            stampBitmap = stampBitmap,
+            topY = y + 14f,
+          )
+        }
+        drawPageFooter(
+          canvas = canvas,
+          printDate = printDate,
+          pageNumber = pageNum,
+          totalPages = totalPages,
+          currencyName = totalsSpec.currencyName,
+        )
+        pdf.finishPage(page)
+      }
+
+      FileOutputStream(file).use { out -> pdf.writeTo(out) }
+    } finally {
+      pdf.close()
+      logoBitmap?.recycle()
+      signatureBitmap?.recycle()
+      stampBitmap?.recycle()
+    }
+  }
+
+  private fun drawPageHeader(
+    canvas: Canvas,
+    settings: AppSettingsEntity,
+    logoBitmap: Bitmap?,
+    reportTitle: String,
+    subtitleText: String,
+  ) {
+    canvas.drawColor(Color.WHITE)
+
+    val rightBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(17, 24, 39)
+      textSize = 10.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.RIGHT
+    }
+    val rightRegularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(31, 41, 55)
+      textSize = 9.5f
+      textAlign = Paint.Align.RIGHT
+    }
+    val leftBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(17, 24, 39)
+      textSize = 10.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.LEFT
+    }
+    val leftRegularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(31, 41, 55)
+      textSize = 9.5f
+      textAlign = Paint.Align.LEFT
+    }
+
+    val maxSideWidth = (PAGE_WIDTH / 2f) - MARGIN_X - 42f
+    val rightX = PAGE_WIDTH - MARGIN_X
+    val leftX = MARGIN_X
+
+    // العمود الأيمن: البيانات العربية
+    val rightLines = buildList {
+      add(settings.businessNameAr.ifBlank { "مدونة الكامل" } to true)
+      if (settings.businessAddressAr.isNotBlank()) add(settings.businessAddressAr to false)
+      if (settings.businessPhone.isNotBlank()) add(settings.businessPhone to false)
+      if (settings.businessEmail.isNotBlank()) add(settings.businessEmail to false)
+    }
+    var rightY = 30f
+    rightLines.forEach { (text, isBold) ->
+      val paint = if (isBold) rightBoldPaint else rightRegularPaint
+      canvas.drawText(ellipsizeText(text, paint, maxSideWidth), rightX, rightY, paint)
+      rightY += 14.5f
+    }
+
+    // العمود الأيسر: البيانات الإنجليزية
+    val leftLines = buildList {
+      if (settings.businessNameEn.isNotBlank()) add(settings.businessNameEn to true)
+      if (settings.businessAddressEn.isNotBlank()) add(settings.businessAddressEn to false)
+      if (settings.businessPhone.isNotBlank()) add(settings.businessPhone to false)
+      if (settings.businessEmail.isNotBlank()) add(settings.businessEmail to false)
+    }
+    var leftY = 30f
+    leftLines.forEach { (text, isBold) ->
+      val paint = if (isBold) leftBoldPaint else leftRegularPaint
+      canvas.drawText(ellipsizeText(text, paint, maxSideWidth), leftX, leftY, paint)
+      leftY += 14.5f
+    }
+
+    // المنتصف: الشعار الدائري
+    if (logoBitmap != null) {
+      val logoSize = 56f
+      val cx = PAGE_WIDTH / 2f
+      val cy = 46f
+      val radius = logoSize / 2f
+      val destRect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+      val clipPath = Path().apply { addCircle(cx, cy, radius, Path.Direction.CW) }
+      canvas.save()
+      canvas.clipPath(clipPath)
+      val srcRect = centerSquareCrop(logoBitmap.width, logoBitmap.height)
+      canvas.drawBitmap(logoBitmap, srcRect, destRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+      canvas.restore()
+
+      val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(203, 213, 225)
+        style = Paint.Style.STROKE
+        strokeWidth = 0.8f
+      }
+      canvas.drawCircle(cx, cy, radius, ringPaint)
+    }
+
+    // عنوان التقرير الأزرق المسطّر في المنتصف
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(26, 61, 143)
+      textSize = 13f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+    val titleY = 96f
+    val fittedTitle = ellipsizeText(reportTitle, titlePaint, TABLE_WIDTH - 24f)
+    canvas.drawText(fittedTitle, PAGE_WIDTH / 2f, titleY, titlePaint)
+
+    val titleWidth = titlePaint.measureText(fittedTitle)
+    val underlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(26, 61, 143)
+      strokeWidth = 1.1f
+    }
+    canvas.drawLine(
+      (PAGE_WIDTH - titleWidth) / 2f - 4f,
+      titleY + 3.5f,
+      (PAGE_WIDTH + titleWidth) / 2f + 4f,
+      titleY + 3.5f,
+      underlinePaint,
+    )
+
+    if (subtitleText.isNotBlank()) {
+      val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(75, 85, 99)
+        textSize = 9f
+        textAlign = Paint.Align.CENTER
+      }
+      canvas.drawText(
+        ellipsizeText(subtitleText, subPaint, TABLE_WIDTH),
+        PAGE_WIDTH / 2f,
+        114f,
+        subPaint,
+      )
+    }
+  }
+
+  private fun drawTableHeaderRow(
+    canvas: Canvas,
+    headers: List<String>,
+    colBounds: List<Pair<Float, Float>>,
+    topY: Float,
+  ) {
+    val bottomY = topY + HEADER_ROW_HEIGHT
+    val bgPaint = Paint().apply {
+      color = Color.rgb(201, 205, 210)
       style = Paint.Style.FILL
     }
-    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.WHITE
-      textSize = 18f
-      textAlign = Paint.Align.RIGHT
+    val borderPaint = Paint().apply {
+      color = Color.rgb(75, 85, 99)
+      style = Paint.Style.STROKE
+      strokeWidth = 0.8f
+    }
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(26, 61, 143)
+      textSize = 10.5f
       isFakeBoldText = true
-    }
-    val subHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.WHITE
-      textSize = 11f
-      textAlign = Paint.Align.RIGHT
-    }
-    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.rgb(28, 36, 43)
-      textSize = 11f
-      textAlign = Paint.Align.RIGHT
-    }
-    val boldBodyPaint = Paint(bodyPaint).apply { isFakeBoldText = true }
-    val linePaint = Paint().apply {
-      color = Color.rgb(210, 220, 228)
-      strokeWidth = 1f
+      textAlign = Paint.Align.CENTER
     }
 
-    val bizName = settings.businessNameAr.ifBlank { "مدونة الكامل" }
-    val bizContact = listOf(settings.businessAddressAr, settings.businessPhone)
-      .filter { it.isNotBlank() }
-      .joinToString(" • ")
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, bgPaint)
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, borderPaint)
 
-    canvas.drawRect(0f, 0f, pageWidth.toFloat(), 94f, headerPaint)
-    canvas.drawText(bizName, pageWidth - 28f, 34f, titlePaint)
-    canvas.drawText(reportTitle, pageWidth - 28f, 58f, subHeaderPaint)
-    if (bizContact.isNotBlank()) {
-      canvas.drawText(bizContact, pageWidth - 28f, 78f, subHeaderPaint)
-    }
-
-    var y = 118f
-    val nowLabel = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-    val metaText = if (dateRangeLabel.isNotBlank()) {
-      "تاريخ التقرير: $nowLabel  |  $dateRangeLabel"
-    } else {
-      "تاريخ التقرير: $nowLabel"
-    }
-    canvas.drawText(metaText, pageWidth - 28f, y, bodyPaint)
-    y += 24f
-
-    val colPositions = listOf(pageWidth - 28f, pageWidth - 210f, pageWidth - 335f, pageWidth - 455f)
-    headers.take(4).forEachIndexed { index, title ->
-      canvas.drawText(title, colPositions[index], y, boldBodyPaint)
-    }
-    y += 10f
-    canvas.drawLine(28f, y, pageWidth - 28f, y, linePaint)
-    y += 20f
-
-    for (row in rows) {
-      if (y > pageHeight - 85f) {
-        pdf.finishPage(page)
-        pageNumber += 1
-        pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
-        page = pdf.startPage(pageInfo)
-        canvas = page.canvas
-        y = 48f
-        headers.take(4).forEachIndexed { index, title ->
-          canvas.drawText(title, colPositions[index], y, boldBodyPaint)
-        }
-        y += 10f
-        canvas.drawLine(28f, y, pageWidth - 28f, y, linePaint)
-        y += 20f
+    val textBaseline = topY + (HEADER_ROW_HEIGHT / 2f) - ((textPaint.descent() + textPaint.ascent()) / 2f)
+    colBounds.forEachIndexed { idx, (left, right) ->
+      if (idx > 0) {
+        canvas.drawLine(right, topY, right, bottomY, borderPaint)
       }
-      canvas.drawText(row.col1.take(24), colPositions[0], y, bodyPaint)
-      canvas.drawText(row.col2.take(18), colPositions[1], y, bodyPaint)
-      canvas.drawText(row.col3.take(20), colPositions[2], y, bodyPaint)
-      canvas.drawText(row.col4.take(22), colPositions[3], y, bodyPaint)
-      y += 20f
+      val label = headers.getOrElse(idx) { "" }
+      val fitted = ellipsizeText(label, textPaint, (right - left) - 8f)
+      canvas.drawText(fitted, (left + right) / 2f, textBaseline, textPaint)
+    }
+  }
+
+  private fun drawTableDataRow(
+    canvas: Canvas,
+    row: ReportRowData,
+    colBounds: List<Pair<Float, Float>>,
+    alignments: List<Paint.Align>,
+    topY: Float,
+  ) {
+    val bottomY = topY + DATA_ROW_HEIGHT
+    val borderPaint = Paint().apply {
+      color = Color.rgb(75, 85, 99)
+      style = Paint.Style.STROKE
+      strokeWidth = 0.65f
+    }
+    val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(17, 24, 39)
+      textSize = 9.5f
     }
 
-    y += 10f
-    canvas.drawLine(28f, y, pageWidth - 28f, y, linePaint)
-    y += 22f
-    canvas.drawText(footerText.take(88), pageWidth - 28f, y, boldBodyPaint)
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, borderPaint)
 
-    pdf.finishPage(page)
-    FileOutputStream(file).use { out -> pdf.writeTo(out) }
-    pdf.close()
+    val values = listOf(row.col1, row.col2, row.col3, row.col4)
+    val textBaseline = topY + (DATA_ROW_HEIGHT / 2f) - ((cellPaint.descent() + cellPaint.ascent()) / 2f)
+
+    colBounds.forEachIndexed { idx, (left, right) ->
+      if (idx > 0) {
+        canvas.drawLine(right, topY, right, bottomY, borderPaint)
+      }
+      val align = alignments.getOrElse(idx) { Paint.Align.CENTER }
+      cellPaint.textAlign = align
+      val maxTextWidth = (right - left) - 10f
+      val fitted = ellipsizeText(values.getOrElse(idx) { "" }, cellPaint, maxTextWidth)
+      val drawX = when (align) {
+        Paint.Align.RIGHT -> right - 6f
+        Paint.Align.LEFT -> left + 6f
+        Paint.Align.CENTER -> (left + right) / 2f
+      }
+      canvas.drawText(fitted, drawX, textBaseline, cellPaint)
+    }
+  }
+
+  private fun drawEmptyTableRow(canvas: Canvas, topY: Float) {
+    val bottomY = topY + DATA_ROW_HEIGHT
+    val borderPaint = Paint().apply {
+      color = Color.rgb(75, 85, 99)
+      style = Paint.Style.STROKE
+      strokeWidth = 0.65f
+    }
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(107, 114, 128)
+      textSize = 9.5f
+      textAlign = Paint.Align.CENTER
+    }
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, borderPaint)
+    val baseline = topY + (DATA_ROW_HEIGHT / 2f) - ((textPaint.descent() + textPaint.ascent()) / 2f)
+    canvas.drawText("لا توجد بيانات ضمن هذا التقرير", PAGE_WIDTH / 2f, baseline, textPaint)
+  }
+
+  private fun drawTotalsSummaryBox(
+    canvas: Canvas,
+    totalsSpec: PdfTotalsSpec,
+    settings: AppSettingsEntity,
+    topY: Float,
+  ): Float {
+    val bottomY = topY + SUMMARY_BOX_HEIGHT
+    val bgPaint = Paint().apply {
+      color = Color.rgb(241, 245, 249)
+      style = Paint.Style.FILL
+    }
+    val borderPaint = Paint().apply {
+      color = Color.rgb(75, 85, 99)
+      style = Paint.Style.STROKE
+      strokeWidth = 0.8f
+    }
+    val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(55, 65, 81)
+      textSize = 9f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+    val creditValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(21, 128, 61)
+      textSize = 10.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+    val debitValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(185, 28, 28)
+      textSize = 10.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+    val netValPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = when {
+        totalsSpec.netBalance > 0.0001 -> Color.rgb(21, 128, 61)
+        totalsSpec.netBalance < -0.0001 -> Color.rgb(185, 28, 28)
+        else -> Color.rgb(26, 61, 143)
+      }
+      textSize = 10.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, bgPaint)
+    canvas.drawRect(MARGIN_X, topY, PAGE_WIDTH - MARGIN_X, bottomY, borderPaint)
+
+    val third = TABLE_WIDTH / 3f
+    val x1 = PAGE_WIDTH - MARGIN_X - third
+    val x2 = x1 - third
+    canvas.drawLine(x1, topY, x1, bottomY, borderPaint)
+    canvas.drawLine(x2, topY, x2, bottomY, borderPaint)
+
+    val rightCenter = PAGE_WIDTH - MARGIN_X - (third / 2f)
+    val midCenter = x1 - (third / 2f)
+    val leftCenter = MARGIN_X + (third / 2f)
+
+    val labelY = topY + 15f
+    val valueY = topY + 32f
+
+    // اليمين: إجمالي له
+    canvas.drawText("إجمالي ${settings.creditLabel}", rightCenter, labelY, labelPaint)
+    canvas.drawText(
+      ellipsizeText("${formatNumber(totalsSpec.totalCredit)} ${totalsSpec.currencyName}", creditValPaint, third - 10f),
+      rightCenter,
+      valueY,
+      creditValPaint,
+    )
+
+    // الوسط: إجمالي عليه
+    canvas.drawText("إجمالي ${settings.debitLabel}", midCenter, labelY, labelPaint)
+    canvas.drawText(
+      ellipsizeText("${formatNumber(totalsSpec.totalDebit)} ${totalsSpec.currencyName}", debitValPaint, third - 10f),
+      midCenter,
+      valueY,
+      debitValPaint,
+    )
+
+    // اليسار: الرصيد الصافي
+    canvas.drawText("الصافي", leftCenter, labelY, labelPaint)
+    canvas.drawText(
+      ellipsizeText(formatNetText(totalsSpec.netBalance, settings, totalsSpec.currencyName), netValPaint, third - 10f),
+      leftCenter,
+      valueY,
+      netValPaint,
+    )
+
+    return bottomY
+  }
+
+  private fun drawSignatureAndStampBlock(
+    canvas: Canvas,
+    signatureBitmap: Bitmap?,
+    stampBitmap: Bitmap?,
+    topY: Float,
+  ) {
+    val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(55, 65, 81)
+      textSize = 9.5f
+      isFakeBoldText = true
+      textAlign = Paint.Align.CENTER
+    }
+    val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    if (signatureBitmap != null) {
+      val boxW = 150f
+      val boxH = 62f
+      val centerX = PAGE_WIDTH - MARGIN_X - 95f
+      val fitRect = fitBitmapInside(signatureBitmap, centerX - boxW / 2f, topY + 4f, boxW, boxH)
+      canvas.drawBitmap(signatureBitmap, null, fitRect, bmpPaint)
+      canvas.drawText("التوقيع", centerX, topY + boxH + 18f, captionPaint)
+    }
+
+    if (stampBitmap != null) {
+      val stampSize = 72f
+      val centerX = MARGIN_X + 95f
+      val fitRect = fitBitmapInside(stampBitmap, centerX - stampSize / 2f, topY, stampSize, stampSize)
+      canvas.drawBitmap(stampBitmap, null, fitRect, bmpPaint)
+      canvas.drawText("الختم", centerX, topY + stampSize + 14f, captionPaint)
+    }
+  }
+
+  private fun drawPageFooter(
+    canvas: Canvas,
+    printDate: String,
+    pageNumber: Int,
+    totalPages: Int,
+    currencyName: String,
+  ) {
+    val linePaint = Paint().apply {
+      color = Color.rgb(156, 163, 175)
+      strokeWidth = 0.7f
+    }
+    canvas.drawLine(MARGIN_X, FOOTER_LINE_Y, PAGE_WIDTH - MARGIN_X, FOOTER_LINE_Y, linePaint)
+
+    val textY = FOOTER_LINE_Y + 15f
+    val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(55, 65, 81)
+      textSize = 8.5f
+      textAlign = Paint.Align.LEFT
+    }
+    val centerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(55, 65, 81)
+      textSize = 8.5f
+      textAlign = Paint.Align.CENTER
+    }
+    val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(55, 65, 81)
+      textSize = 8.5f
+      textAlign = Paint.Align.RIGHT
+    }
+
+    canvas.drawText(printDate, MARGIN_X, textY, leftPaint)
+    canvas.drawText("$pageNumber / $totalPages", PAGE_WIDTH / 2f, textY, centerPaint)
+    canvas.drawText("العملة: $currencyName", PAGE_WIDTH - MARGIN_X, textY, rightPaint)
+  }
+
+  private fun centerSquareCrop(width: Int, height: Int): Rect {
+    val size = min(width, height)
+    val left = (width - size) / 2
+    val top = (height - size) / 2
+    return Rect(left, top, left + size, top + size)
+  }
+
+  private fun fitBitmapInside(
+    bitmap: Bitmap,
+    left: Float,
+    top: Float,
+    maxW: Float,
+    maxH: Float,
+  ): RectF {
+    val scale = min(maxW / bitmap.width.toFloat(), maxH / bitmap.height.toFloat())
+    val drawW = bitmap.width * scale
+    val drawH = bitmap.height * scale
+    val x = left + (maxW - drawW) / 2f
+    val y = top + (maxH - drawH) / 2f
+    return RectF(x, y, x + drawW, y + drawH)
+  }
+
+  private fun ellipsizeText(text: String, paint: Paint, maxWidth: Float): String {
+    if (text.isEmpty() || paint.measureText(text) <= maxWidth) return text
+    val ellipsis = "…"
+    val available = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(0f)
+    var end = text.length
+    while (end > 0 && paint.measureText(text, 0, end) > available) {
+      end--
+    }
+    return if (end <= 0) ellipsis else text.substring(0, end).trimEnd() + ellipsis
   }
 
   private fun formatRangeLabel(start: Long?, end: Long?): String {
@@ -535,8 +1172,8 @@ object ReportExporter {
   ): String {
     val suffix = if (currencyName.isNotBlank()) " $currencyName" else ""
     return when {
-      netBalance > 0.0 -> "${formatNumber(netBalance)} ${settings.creditLabel}$suffix"
-      netBalance < 0.0 -> "${formatNumber(abs(netBalance))} ${settings.debitLabel}$suffix"
+      netBalance > 0.0001 -> "${formatNumber(netBalance)} ${settings.creditLabel}$suffix"
+      netBalance < -0.0001 -> "${formatNumber(abs(netBalance))} ${settings.debitLabel}$suffix"
       else -> "0$suffix"
     }
   }

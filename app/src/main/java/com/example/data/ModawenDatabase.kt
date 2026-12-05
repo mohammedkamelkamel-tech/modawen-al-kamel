@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.dao.AccountDao
 import com.example.data.dao.CategoryDao
@@ -31,7 +32,7 @@ import kotlinx.coroutines.launch
     AutoMessageRuleEntity::class,
     AppSettingsEntity::class,
   ],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -61,12 +62,43 @@ abstract class ModawenDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_1_2 = object : Migration(1, 2) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        val existingColumns = mutableSetOf<String>()
+        db.query("PRAGMA table_info(app_settings)").use { cursor ->
+          val nameIdx = cursor.getColumnIndex("name")
+          while (cursor.moveToNext()) {
+            if (nameIdx >= 0) existingColumns += cursor.getString(nameIdx)
+          }
+        }
+        if ("businessEmail" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN businessEmail TEXT NOT NULL DEFAULT ''")
+        }
+        if ("isLogoHidden" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN isLogoHidden INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("signatureEnabled" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN signatureEnabled INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("signatureUri" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN signatureUri TEXT")
+        }
+        if ("stampEnabled" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN stampEnabled INTEGER NOT NULL DEFAULT 0")
+        }
+        if ("stampUri" !in existingColumns) {
+          db.execSQL("ALTER TABLE app_settings ADD COLUMN stampUri TEXT")
+        }
+      }
+    }
+
     private fun buildDatabase(appContext: Context): ModawenDatabase {
       return Room.databaseBuilder(
         appContext,
         ModawenDatabase::class.java,
         DATABASE_NAME,
       )
+        .addMigrations(MIGRATION_1_2)
         .addCallback(SeedDatabaseCallback())
         .build()
     }

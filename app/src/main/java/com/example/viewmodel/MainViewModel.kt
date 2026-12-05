@@ -672,6 +672,9 @@ class MainViewModel(
           )
           when (format) {
             ReportExportFormat.PDF -> {
+              val selectedCategoryName = data.categories.firstOrNull {
+                it.category.id == data.selectedCategoryId
+              }?.category?.name
               val file = ReportExporter.generateDashboardPdfReport(
                 context = context,
                 request = request,
@@ -680,6 +683,7 @@ class MainViewModel(
                 totals = data.ledgerTotals,
                 settings = data.appSettings,
                 currencyName = currencyName,
+                categoryName = selectedCategoryName,
               )
               ReportExporter.shareFile(context, file, "application/pdf", "مشاركة تقرير PDF")
               "تم إنشاء تقرير PDF بنجاح"
