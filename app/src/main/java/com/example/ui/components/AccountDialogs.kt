@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -344,6 +345,7 @@ fun TransactionFormDialog(
     attachmentUri: String?,
   ) -> Unit = { _, _, _, _, _, _ -> },
   onDelete: ((TransactionEntity) -> Unit)? = null,
+  onShareTransaction: ((TransactionEntity) -> Unit)? = null,
 ) {
   val colors = MaterialTheme.modawenColors
   val isEditing = existingTransaction != null
@@ -815,6 +817,26 @@ fun TransactionFormDialog(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("حذف")
               }
+            }
+          }
+          if (onShareTransaction != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+              onClick = { onShareTransaction(existingTransaction) },
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accentBlue),
+              border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.55f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("share_tx_notification_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("مشاركة إشعار هذه العملية", fontWeight = FontWeight.Bold)
             }
           }
         } else {

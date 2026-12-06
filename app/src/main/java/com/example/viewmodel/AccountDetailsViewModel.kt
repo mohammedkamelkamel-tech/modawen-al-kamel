@@ -48,6 +48,7 @@ data class AccountDetailsUiData(
   val accountEntity: AccountEntity,
   val accountSummary: AccountSummary,
   val transactions: List<TransactionWithBalance>,
+  val allTransactions: List<TransactionWithBalance> = transactions,
   val currencies: List<CurrencyEntity>,
   val appSettings: AppSettingsEntity,
   val globalAutoRule: AutoMessageRuleEntity? = null,
@@ -152,6 +153,7 @@ class AccountDetailsViewModel(
       accountEntity = entity,
       accountSummary = summary,
       transactions = filteredTx,
+      allTransactions = allTransactions,
       currencies = currencies,
       appSettings = settingsBundle.appSettings,
       globalAutoRule = settingsBundle.globalRule,
@@ -573,6 +575,29 @@ class AccountDetailsViewModel(
       ManualSendResolution.Disabled -> {
         _statusMessage.value = "الإشعارات التلقائية متوقفة لهذا الحساب"
       }
+    }
+  }
+
+  fun shareCustomNotification(
+    context: Context,
+    message: String,
+    viaWhatsApp: Boolean,
+  ) {
+    val data = (uiState.value as? UiState.Success)?.data ?: return
+    if (message.isBlank()) return
+    if (viaWhatsApp) {
+      MessageDispatcher.sendViaWhatsApp(
+        context = context,
+        message = message,
+        phoneNumber = data.accountSummary.phoneNumber,
+        preference = data.appSettings.whatsappPreference,
+      )
+    } else {
+      MessageDispatcher.sendViaSms(
+        context = context,
+        message = message,
+        phoneNumber = data.accountSummary.phoneNumber,
+      )
     }
   }
 

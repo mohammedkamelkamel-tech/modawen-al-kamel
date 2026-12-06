@@ -12,6 +12,7 @@ import com.example.model.AutoMessageChannel
 import com.example.model.AutoMessageRuleEntity
 import com.example.model.TransactionEntity
 import com.example.model.TransactionType
+import com.example.model.TransactionWithBalance
 import com.example.model.WhatsAppPreference
 import java.net.URLEncoder
 import java.text.NumberFormat
@@ -44,6 +45,19 @@ sealed interface ManualSendResolution {
   data class PromptUser(val includeDetails: Boolean) : ManualSendResolution
   data object Disabled : ManualSendResolution
 }
+
+/**
+ * خيار إشعار قابل للتحديد والمشاركة من نافذة «حدد نوع الإشعار»
+ * (سواء إشعار الرصيد الإجمالي فقط أو إشعار تفصيلي لأي عملية في الحساب برصيدها التراكمي اللحظي).
+ */
+data class AccountNotificationOption(
+  val id: String,
+  val titleLabel: String,
+  val isBalanceOnly: Boolean,
+  val transaction: TransactionEntity? = null,
+  val runningBalance: Double,
+  val messageText: String,
+)
 
 /**
  * منسق ومُرسل رسائل الإشعارات عبر الواتساب والرسائل النصية SMS
@@ -297,6 +311,88 @@ object MessageDispatcher {
   }
 
   private const val BALANCE_EPSILON = 0.0001
+  private const val MULTI_NOTIFICATION_SEPARATOR = "\n\n━━━━━━━━━━\n\n"
+
+  /**
+   * بناء قائمة الإشعارات المتاحة للمشاركة لحساب معين:
+   * - الخيار الأول: إشعار بالرصيد الإجمالي فقط.
+   * - الخيارات التالية: إشعار لكل عملية في الحساب (من الأحدث إلى الأقدم) مع رصيدها التراكمي اللحظي الدقيق.
+   */
+  fun buildAccountNotificationOptions(
+    account: AccountSummary,
+    transactions: List<TransactionWithBalance>,
+    settings: AppSettingsEntity,
+  ): List<AccountNotificationOption> {
+    val result = mutableListOf<AccountNotificationOption>()
+
+    val balanceOnlyText = formatBalanceNotification(
+      account = account,
+      settings = settings,
+      latestTransaction = null,
+      includeDetails = false,
+      runningBalanceOverride = account.netBalance,
+    )
+    result += AccountNotificationOption(
+      id = "balance_only",
+      titleLabel = "إشعار بالرصيد الإجمالي فقط",
+      isBalanceOnly = true,
+      transaction = null,
+      runningBalance = account.netBalance,
+      messageText = balanceOnlyText,
+    )
+
+    val newestFirst = transactions.sortedWith(
+      compareByDescending<TransactionWithBalance> { it.transaction.timestamp }
+        .thenByDescending { it.transaction.id }
+    )
+
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    newestFirst.forEachIndexed { index, row ->
+      val tx = row.transaction
+      val typeLabel = if (tx.type == TransactionType.CREDIT) settings.creditLabel else settings.debitLabel
+      val dateLabel = dateFmt.format(Date(tx.timestamp))
+      val labelPrefix = if (index == 0) "آخر عملية" else "عملية سابقة"
+      val txMessage = formatBalanceNotification(
+        account = account,
+        settings = settings,
+        latestTransaction = tx,
+        includeDetails = true,
+        runningBalanceOverride = row.runningBalance,
+      )
+      result += AccountNotificationOption(
+        id = "tx_${tx.id}",
+        titleLabel = "$labelPrefix • ${formatMoney(tx.amount)} ${account.currencyName} ($typeLabel) • $dateLabel",
+        isBalanceOnly = false,
+        transaction = tx,
+        runningBalance = row.runningBalance,
+        messageText = txMessage,
+      )
+    }
+
+    return result
+  }
+
+  /**
+   * دمج الإشعارات المحددة في نص واحد منسّق للمشاركة:
+   * - عند اختيار إشعار واحد يُعاد نصه كما هو دون فواصل.
+   * - عند اختيار عدة إشعارات تُرتب العمليات زمنياً (من الأقدم إلى الأحدث) ويوضع إشعار الرصيد الإجمالي في النهاية إن كان محدداً.
+   */
+  fun combineSelectedNotifications(
+    selectedOptions: List<AccountNotificationOption>,
+  ): String {
+    if (selectedOptions.isEmpty()) return ""
+    if (selectedOptions.size == 1) return selectedOptions.first().messageText
+
+    val txItems = selectedOptions
+      .filter { !it.isBalanceOnly && it.transaction != null }
+      .sortedWith(
+        compareBy<AccountNotificationOption> { it.transaction?.timestamp ?: 0L }
+          .thenBy { it.transaction?.id ?: 0L }
+      )
+    val balanceItems = selectedOptions.filter { it.isBalanceOnly }
+    val ordered = txItems + balanceItems
+    return ordered.joinToString(MULTI_NOTIFICATION_SEPARATOR) { it.messageText }
+  }
 
   fun sendViaWhatsApp(
     context: Context,

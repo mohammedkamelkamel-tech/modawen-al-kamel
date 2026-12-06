@@ -110,7 +110,9 @@ import com.example.ui.components.ConfirmDeleteAccountDialog
 import com.example.ui.components.DateRangeFilterDialog
 import com.example.ui.components.DisplayOptionsDialog
 import com.example.ui.components.EditAccountDialog
+import com.example.ui.components.PreferredShareAppDialog
 import com.example.ui.components.ReportsDialog
+import com.example.ui.components.SelectNotificationTypeDialog
 import com.example.ui.components.SendChannelChooserDialog
 import com.example.ui.components.TransactionFormDialog
 import com.example.ui.components.TransferAmountDialog
@@ -162,6 +164,9 @@ fun AccountDetailsScreen(
   var showDisplayOptionsDialog by remember { mutableStateOf(false) }
   var showTransferDialog by remember { mutableStateOf(false) }
   var channelChooserIncludeDetails by remember { mutableStateOf<Boolean?>(null) }
+  var showNotificationPickerDialog by remember { mutableStateOf(false) }
+  var preselectedNotificationIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var pendingShareMessage by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(statusMessage) {
     statusMessage?.let { msg ->
@@ -388,12 +393,8 @@ fun AccountDetailsScreen(
               context.startActivity(intent)
             },
             onSendBalanceMessage = {
-              viewModel.sendBalanceNotification(
-                context = context,
-                onNeedChannelChoice = { includeDetails ->
-                  channelChooserIncludeDetails = includeDetails
-                },
-              )
+              preselectedNotificationIds = emptySet()
+              showNotificationPickerDialog = true
             },
             onCurrencySwitchClick = { showCurrencyPicker = true },
             onReminderClick = { showReminderDialog = true },
@@ -477,6 +478,11 @@ fun AccountDetailsScreen(
               onDelete = { toDelete ->
                 viewModel.deleteTransaction(toDelete)
                 editingTransaction = null
+              },
+              onShareTransaction = { txToShare ->
+                editingTransaction = null
+                preselectedNotificationIds = setOf("tx_${txToShare.id}")
+                showNotificationPickerDialog = true
               },
             )
           }
@@ -598,6 +604,54 @@ fun AccountDetailsScreen(
                 )
                 showTransferDialog = false
               },
+            )
+          }
+
+          if (showNotificationPickerDialog) {
+            val notificationOptions = remember(
+              data.accountSummary,
+              data.allTransactions,
+              data.appSettings,
+            ) {
+              MessageDispatcher.buildAccountNotificationOptions(
+                account = data.accountSummary,
+                transactions = data.allTransactions,
+                settings = data.appSettings,
+              )
+            }
+            SelectNotificationTypeDialog(
+              options = notificationOptions,
+              initialSelectedIds = preselectedNotificationIds,
+              onShareSelected = { chosen ->
+                val combined = MessageDispatcher.combineSelectedNotifications(chosen)
+                showNotificationPickerDialog = false
+                if (combined.isNotBlank()) {
+                  pendingShareMessage = combined
+                }
+              },
+              onDismiss = { showNotificationPickerDialog = false },
+            )
+          }
+
+          pendingShareMessage?.let { messageToShare ->
+            PreferredShareAppDialog(
+              onSelectSms = {
+                pendingShareMessage = null
+                viewModel.shareCustomNotification(
+                  context = context,
+                  message = messageToShare,
+                  viaWhatsApp = false,
+                )
+              },
+              onSelectWhatsApp = {
+                pendingShareMessage = null
+                viewModel.shareCustomNotification(
+                  context = context,
+                  message = messageToShare,
+                  viaWhatsApp = true,
+                )
+              },
+              onDismiss = { pendingShareMessage = null },
             )
           }
 
