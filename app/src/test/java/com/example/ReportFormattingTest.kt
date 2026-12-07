@@ -108,4 +108,73 @@ class ReportFormattingTest {
     assertEquals("سوق فروة", settings.businessAddressAr)
     assertEquals("mohammedkamel.kamel@gmail.com", settings.businessEmail)
   }
+
+  @Test
+  fun accountStatementDateRangeFiltersTransactionsAndComputesPeriodTotals() {
+    val dec01 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 1, 10, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+    val dec05 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 5, 14, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+    val dec10 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 10, 18, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+
+    val rangeStart = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 4, 0, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+    val rangeEnd = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 10, 23, 59, 59); set(Calendar.MILLISECOND, 999) }.timeInMillis
+
+    val summary = AccountSummary(
+      id = 7L,
+      name = "بقالة الحبيشي",
+      categoryId = 1L,
+      categoryName = "نقاط البيع",
+      currencyId = 1L,
+      currencyName = "ريال",
+      phoneNumber = "780870286",
+      creditCeiling = 0.0,
+      isCreditCeilingEnabled = false,
+      debitCeiling = 0.0,
+      isDebitCeilingEnabled = false,
+      openingBalance = 0.0,
+      openingBalanceType = TransactionType.DEBIT,
+      totalCredit = 12_000.0,
+      totalDebit = 15_000.0,
+      netBalance = -3_000.0,
+      transactionCount = 3,
+    )
+
+    val allRows = listOf(
+      com.example.model.TransactionWithBalance(
+        transaction = TransactionEntity(id = 1L, accountId = 7L, currencyId = 1L, amount = 10_000.0, type = TransactionType.CREDIT, timestamp = dec01, details = "تحصيل قديم"),
+        runningBalance = 10_000.0,
+      ),
+      com.example.model.TransactionWithBalance(
+        transaction = TransactionEntity(id = 2L, accountId = 7L, currencyId = 1L, amount = 15_000.0, type = TransactionType.DEBIT, timestamp = dec05, details = "توزيع الفترة"),
+        runningBalance = -5_000.0,
+      ),
+      com.example.model.TransactionWithBalance(
+        transaction = TransactionEntity(id = 3L, accountId = 7L, currencyId = 1L, amount = 2_000.0, type = TransactionType.CREDIT, timestamp = dec10, details = "سداد الفترة"),
+        runningBalance = -3_000.0,
+      ),
+    )
+
+    // 1. جميع الفترات
+    val allReq = com.example.data.ReportRequest(reportType = ReportType.ACCOUNT_STATEMENT)
+    val allFiltered = ReportExporter.filterAccountTransactions(allRows, allReq)
+    assertEquals(3, allFiltered.size)
+    val allTotals = ReportExporter.resolveAccountStatementTotals(summary, allFiltered, allReq)
+    assertEquals(12_000.0, allTotals.totalCredit, 0.001)
+    assertEquals(15_000.0, allTotals.totalDebit, 0.001)
+    assertEquals(-3_000.0, allTotals.netBalance, 0.001)
+
+    // 2. فترة محددة (من 4 إلى 10 ديسمبر) -> عمليتان فقط وإجمالي الفترة الدقيق
+    val rangeReq = com.example.data.ReportRequest(
+      reportType = ReportType.ACCOUNT_STATEMENT,
+      startTimestamp = rangeStart,
+      endTimestamp = rangeEnd,
+    )
+    val rangeFiltered = ReportExporter.filterAccountTransactions(allRows, rangeReq)
+    assertEquals(2, rangeFiltered.size)
+    assertTrue(rangeFiltered.none { it.transaction.id == 1L })
+
+    val rangeTotals = ReportExporter.resolveAccountStatementTotals(summary, rangeFiltered, rangeReq)
+    assertEquals(2_000.0, rangeTotals.totalCredit, 0.001)
+    assertEquals(15_000.0, rangeTotals.totalDebit, 0.001)
+    assertEquals(-13_000.0, rangeTotals.netBalance, 0.001)
+  }
 }

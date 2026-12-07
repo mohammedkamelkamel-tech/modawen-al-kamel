@@ -8,7 +8,11 @@
     <string name="net_balance_credit">الرصيد له : %1$s %2$s</string>
     <string name="net_balance_debit">الرصيد عليه : %1$s %2$s</string>
     <string name="net_balance_zero">الرصيد متزن : 0 %1$s</string>
-    <string name="search_accounts_hint">ابحث عن اسم الحساب أو رقم الهاتف…</string>
+    <string name="search_screen_title">بحث</string>
+    <string name="search_accounts_hint">ابحث عن اسم الحساب أو رقم الهاتف</string>
+    <string name="clear_search_desc">مسح البحث</string>
+    <string name="search_no_results_title">لا توجد نتائج مطابقة للبحث</string>
+    <string name="search_no_results_tip">تحقق من اسم الحساب أو رقم الهاتف وحاول مرة أخرى</string>
     <string name="empty_accounts_message">لا توجد حسابات في هذا التصنيف حالياً</string>
     <string name="empty_accounts_tip">اضغط على زر الإضافة بالأسفل لإنشاء أول حساب والبدء بتسجيل العمليات</string>
     <string name="add_account_action">إضافة حساب</string>

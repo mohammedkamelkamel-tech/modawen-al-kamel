@@ -624,7 +624,7 @@ class AccountDetailsViewModel(
                 context = context,
                 request = request,
                 account = data.accountSummary,
-                transactions = data.transactions,
+                transactions = data.allTransactions,
                 settings = data.appSettings,
               )
               ReportExporter.shareFile(context, file, "application/pdf", "مشاركة كشف الحساب PDF")
@@ -635,7 +635,7 @@ class AccountDetailsViewModel(
                 context = context,
                 request = request,
                 account = data.accountSummary,
-                transactions = data.transactions,
+                transactions = data.allTransactions,
                 settings = data.appSettings,
               )
               ReportExporter.shareFile(context, file, "text/csv", "مشاركة كشف الحساب Excel")

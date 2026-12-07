@@ -5,10 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -62,8 +61,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,7 +82,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +145,7 @@ fun MainScreen(
 
   var isSessionUnlocked by rememberSaveable { mutableStateOf(false) }
   var launchLockChecked by rememberSaveable { mutableStateOf(false) }
+  var isSearchScreenOpen by rememberSaveable { mutableStateOf(false) }
 
   val pendingDriveConsent by viewModel.pendingDriveConsent.collectAsStateWithLifecycle()
   val pendingDriveSignInIntent by viewModel.pendingDriveSignInIntent.collectAsStateWithLifecycle()
@@ -223,13 +223,17 @@ fun MainScreen(
 
   ModalNavigationDrawer(
     drawerState = drawerState,
-    gesturesEnabled = currentDest == DrawerDestination.MAIN_DASHBOARD && selectedAccountIdForDetails == null,
+    gesturesEnabled = currentDest == DrawerDestination.MAIN_DASHBOARD &&
+      selectedAccountIdForDetails == null &&
+      !isSearchScreenOpen,
     drawerContent = {
       ModawenDrawerSheet(
         currentDestination = currentDest,
         businessName = businessName,
         onDestinationSelected = { destination ->
           scope.launch { drawerState.close() }
+          isSearchScreenOpen = false
+          viewModel.onSearchQueryChange("")
           viewModel.navigateTo(destination)
         },
       )
@@ -279,6 +283,12 @@ fun MainScreen(
           AccountsDashboardScaffold(
             data = data,
             snackbarHostState = snackbarHostState,
+            isSearchScreenOpen = isSearchScreenOpen,
+            onOpenSearch = { isSearchScreenOpen = true },
+            onCloseSearch = {
+              isSearchScreenOpen = false
+              viewModel.onSearchQueryChange("")
+            },
             onOpenDrawer = { scope.launch { drawerState.open() } },
             viewModel = viewModel,
           )
@@ -369,6 +379,9 @@ fun MainScreen(
 private fun AccountsDashboardScaffold(
   data: MainUiData,
   snackbarHostState: SnackbarHostState,
+  isSearchScreenOpen: Boolean,
+  onOpenSearch: () -> Unit,
+  onCloseSearch: () -> Unit,
   onOpenDrawer: () -> Unit,
   viewModel: MainViewModel,
 ) {
@@ -378,7 +391,6 @@ private fun AccountsDashboardScaffold(
   val pdfImportSession by viewModel.pdfImportSession.collectAsStateWithLifecycle()
   val isParsingPdf by viewModel.isParsingPdf.collectAsStateWithLifecycle()
   val batchNotificationQueue by viewModel.batchNotificationQueue.collectAsStateWithLifecycle()
-  var isSearchVisible by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showReportsDialog by remember { mutableStateOf(false) }
   var showAddAccountDialog by remember { mutableStateOf(false) }
@@ -454,6 +466,20 @@ private fun AccountsDashboardScaffold(
   }?.currency?.name ?: data.currencies.firstOrNull { it.currency.isDefault }?.currency?.name
     ?: "ريال"
 
+  if (isSearchScreenOpen) {
+    AccountsSearchScreen(
+      query = data.searchQuery,
+      accounts = data.accounts,
+      creditLabel = data.appSettings.creditLabel,
+      debitLabel = data.appSettings.debitLabel,
+      snackbarHostState = snackbarHostState,
+      onQueryChange = viewModel::onSearchQueryChange,
+      onBack = onCloseSearch,
+      onAccountClick = { viewModel.openAccountDetails(it.id) },
+      onAccountLongClick = { selectedAccountForOptions = it },
+      onQuickAddClick = { selectedAccountForTx = it },
+    )
+  } else {
   Scaffold(
     modifier = Modifier.fillMaxSize(),
     contentWindowInsets = WindowInsets.safeDrawing,
@@ -489,15 +515,12 @@ private fun AccountsDashboardScaffold(
         ),
         actions = {
           IconButton(
-            onClick = {
-              isSearchVisible = !isSearchVisible
-              if (!isSearchVisible) viewModel.onSearchQueryChange("")
-            },
+            onClick = onOpenSearch,
             modifier = Modifier.testTag("toggle_search_button"),
           ) {
             Icon(
-              imageVector = if (isSearchVisible) Icons.Default.Close else Icons.Default.Search,
-              contentDescription = stringResource(R.string.search_accounts_hint),
+              imageVector = Icons.Default.Search,
+              contentDescription = stringResource(R.string.search_screen_title),
             )
           }
 
@@ -636,25 +659,6 @@ private fun AccountsDashboardScaffold(
           }
         }
 
-        AnimatedVisibility(visible = isSearchVisible && data.appSettings.pinAccountsOnSearch) {
-          OutlinedTextField(
-            value = data.searchQuery,
-            onValueChange = viewModel::onSearchQueryChange,
-            placeholder = { Text(stringResource(R.string.search_accounts_hint)) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedContainerColor = MaterialTheme.colorScheme.surface,
-              unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-            ),
-            leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 6.dp)
-              .testTag("search_accounts_input"),
-          )
-        }
-
         // شريط اختيار التصنيف
         LazyRow(
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -775,32 +779,13 @@ private fun AccountsDashboardScaffold(
               .fillMaxWidth()
               .testTag("accounts_list"),
           ) {
-            if (isSearchVisible && !data.appSettings.pinAccountsOnSearch) {
-              item(key = "scrollable_search_bar") {
-                OutlinedTextField(
-                  value = data.searchQuery,
-                  onValueChange = viewModel::onSearchQueryChange,
-                  placeholder = { Text(stringResource(R.string.search_accounts_hint)) },
-                  singleLine = true,
-                  shape = RoundedCornerShape(12.dp),
-                  colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                  ),
-                  leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .testTag("search_accounts_input"),
-                )
-              }
-            }
             items(items = data.accounts, key = { it.id }) { account ->
               AccountSummaryCard(
                 account = account,
                 creditLabel = data.appSettings.creditLabel,
                 debitLabel = data.appSettings.debitLabel,
-                onCardClick = { selectedAccountForOptions = account },
+                onCardClick = { viewModel.openAccountDetails(account.id) },
+                onCardLongClick = { selectedAccountForOptions = account },
                 onQuickAddClick = { selectedAccountForTx = account },
               )
             }
@@ -808,6 +793,7 @@ private fun AccountsDashboardScaffold(
         }
       }
     }
+  }
   }
 
   if (showReportsDialog) {
@@ -1027,14 +1013,17 @@ private fun AccountsDashboardScaffold(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AccountSummaryCard(
+internal fun AccountSummaryCard(
   account: AccountSummary,
   creditLabel: String,
   debitLabel: String,
   onCardClick: () -> Unit,
+  onCardLongClick: () -> Unit = {},
   onQuickAddClick: () -> Unit,
 ) {
+  val haptic = LocalHapticFeedback.current
   val isCredit = account.netBalance > 0.0
   val isDebit = account.netBalance < 0.0
   val colors = MaterialTheme.modawenColors
@@ -1066,7 +1055,13 @@ private fun AccountSummaryCard(
     elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp),
     modifier = Modifier
       .fillMaxWidth()
-      .clickable(onClick = onCardClick)
+      .combinedClickable(
+        onClick = onCardClick,
+        onLongClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onCardLongClick()
+        },
+      )
       .testTag("account_card_${account.id}"),
   ) {
     Row(

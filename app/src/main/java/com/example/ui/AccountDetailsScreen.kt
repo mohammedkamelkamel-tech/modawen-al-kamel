@@ -97,6 +97,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.MessageDispatcher
 import com.example.data.ReportExportFormat
+import com.example.data.ReportRequest
+import com.example.data.ReportType
 import com.example.model.AccountEntity
 import com.example.model.AccountSummary
 import com.example.model.AutoMessageChannel
@@ -114,6 +116,7 @@ import com.example.ui.components.PreferredShareAppDialog
 import com.example.ui.components.ReportsDialog
 import com.example.ui.components.SelectNotificationTypeDialog
 import com.example.ui.components.SendChannelChooserDialog
+import com.example.ui.components.StatementPdfDateRangeDialog
 import com.example.ui.components.TransactionFormDialog
 import com.example.ui.components.TransferAmountDialog
 import com.example.ui.components.WhatsAppPreferenceDialog
@@ -156,6 +159,7 @@ fun AccountDetailsScreen(
   var showEditAccountDialog by remember { mutableStateOf(false) }
   var showDeleteAccountDialog by remember { mutableStateOf(false) }
   var showStatementReportDialog by remember { mutableStateOf(false) }
+  var showPdfDateRangeDialog by remember { mutableStateOf(false) }
   var showCurrencyPicker by remember { mutableStateOf(false) }
   var showAccountAutoMsgDialog by remember { mutableStateOf(false) }
   var showWhatsAppVersionDialog by remember { mutableStateOf(false) }
@@ -225,12 +229,12 @@ fun AccountDetailsScreen(
           }
 
           IconButton(
-            onClick = { viewModel.exportQuickStatement(context, ReportExportFormat.PDF) },
+            onClick = { showPdfDateRangeDialog = true },
             modifier = Modifier.testTag("details_quick_pdf_button"),
           ) {
             Icon(
               imageVector = Icons.Default.PictureAsPdf,
-              contentDescription = "تصدير سريع PDF",
+              contentDescription = "تصدير كشف الحساب PDF",
             )
           }
 
@@ -506,6 +510,27 @@ fun AccountDetailsScreen(
               onDismiss = { showStatementReportDialog = false },
               onExport = { format, request ->
                 viewModel.exportAccountStatement(context, format, request)
+              },
+            )
+          }
+
+          if (showPdfDateRangeDialog) {
+            StatementPdfDateRangeDialog(
+              accountName = data.accountSummary.name,
+              allTransactions = data.allTransactions,
+              initialRange = data.dateFilterRange,
+              onDismiss = { showPdfDateRangeDialog = false },
+              onExportPdf = { startTimestamp, endTimestamp ->
+                showPdfDateRangeDialog = false
+                viewModel.exportAccountStatement(
+                  context = context,
+                  format = ReportExportFormat.PDF,
+                  request = ReportRequest(
+                    reportType = ReportType.ACCOUNT_STATEMENT,
+                    startTimestamp = startTimestamp,
+                    endTimestamp = endTimestamp,
+                  ),
+                )
               },
             )
           }

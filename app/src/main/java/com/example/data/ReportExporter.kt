@@ -72,7 +72,7 @@ private data class PdfTableSpec(
   val columnAlignments: List<Paint.Align>,
 )
 
-private data class PdfTotalsSpec(
+internal data class PdfTotalsSpec(
   val totalCredit: Double,
   val totalDebit: Double,
   val netBalance: Double,
@@ -229,18 +229,19 @@ object ReportExporter {
       if (range.isNotBlank()) add(range)
     }
 
+    val totalsSpec = resolveAccountStatementTotals(
+      account = account,
+      filtered = filtered,
+      request = request,
+    )
+
     writeBrandedTablePdf(
       context = context,
       file = file,
       reportTitle = "${request.reportType.titleAr} - ${account.name}",
       subtitleText = subtitleParts.joinToString("  •  "),
       tableSpec = tableSpec,
-      totalsSpec = PdfTotalsSpec(
-        totalCredit = account.totalCredit,
-        totalDebit = account.totalDebit,
-        netBalance = account.netBalance,
-        currencyName = account.currencyName,
-      ),
+      totalsSpec = totalsSpec,
       settings = settings,
     )
     return file
@@ -259,6 +260,11 @@ object ReportExporter {
       transactions = filtered,
       settings = settings,
     )
+    val totalsSpec = resolveAccountStatementTotals(
+      account = account,
+      filtered = filtered,
+      request = request,
+    )
 
     val exportsDir = File(context.filesDir, "exports").apply { mkdirs() }
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -273,7 +279,7 @@ object ReportExporter {
         listOf(row.col1, row.col2, row.col3, row.col4).joinToString(",") { escapeCsv(it) }
       ).append('\n')
     }
-    sb.append("الإجمالي,${settings.creditLabel}: ${account.totalCredit},${settings.debitLabel}: ${account.totalDebit},الصافي: ${account.netBalance}\n")
+    sb.append("الإجمالي,${settings.creditLabel}: ${totalsSpec.totalCredit},${settings.debitLabel}: ${totalsSpec.totalDebit},الصافي: ${totalsSpec.netBalance}\n")
     file.writeText(sb.toString(), Charsets.UTF_8)
     return file
   }
@@ -526,7 +532,34 @@ object ReportExporter {
     )
   }
 
-  private fun filterAccountTransactions(
+  internal fun resolveAccountStatementTotals(
+    account: AccountSummary,
+    filtered: List<TransactionWithBalance>,
+    request: ReportRequest,
+  ): PdfTotalsSpec {
+    if (request.startTimestamp == null && request.endTimestamp == null) {
+      return PdfTotalsSpec(
+        totalCredit = account.totalCredit,
+        totalDebit = account.totalDebit,
+        netBalance = account.netBalance,
+        currencyName = account.currencyName,
+      )
+    }
+    val periodCredit = filtered
+      .filter { it.transaction.type == TransactionType.CREDIT }
+      .sumOf { it.transaction.amount }
+    val periodDebit = filtered
+      .filter { it.transaction.type == TransactionType.DEBIT }
+      .sumOf { it.transaction.amount }
+    return PdfTotalsSpec(
+      totalCredit = periodCredit,
+      totalDebit = periodDebit,
+      netBalance = periodCredit - periodDebit,
+      currencyName = account.currencyName,
+    )
+  }
+
+  internal fun filterAccountTransactions(
     transactions: List<TransactionWithBalance>,
     request: ReportRequest,
   ): List<TransactionWithBalance> {
