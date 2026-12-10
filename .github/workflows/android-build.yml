@@ -36,10 +36,10 @@ jobs:
       - name: Configure version and signing
         id: signing
         env:
-          DEBUG_KEYSTORE_B64_SECRET: @@ secrets.DEBUG_KEYSTORE_BASE64 @@
-          RELEASE_KEYSTORE_B64: @@ secrets.KEYSTORE_BASE64 @@
-          RELEASE_STORE_PASSWORD: @@ secrets.STORE_PASSWORD @@
-          RELEASE_KEY_PASSWORD: @@ secrets.KEY_PASSWORD @@
+          DEBUG_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           NEXT_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
@@ -92,11 +92,11 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug --stacktrace
 
       - name: Build Release APK when permanent signing secrets are configured
-        if: @@ steps.signing.outputs.release_enabled == 'true' @@
+        if: ${{ steps.signing.outputs.release_enabled == 'true' }}
         env:
-          KEYSTORE_PATH: @@ github.workspace @@/my-upload-key.jks
-          STORE_PASSWORD: @@ secrets.STORE_PASSWORD @@
-          KEY_PASSWORD: @@ secrets.KEY_PASSWORD @@
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle --no-daemon :app:assembleRelease --stacktrace
 
       - name: Verify APK files and write build summary
@@ -111,11 +111,11 @@ jobs:
             echo "### مدونة الكامل — ملخص البناء والتوقيع"
             echo "- الإصدار: ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})"
             echo "- Debug APK: ${DEBUG_SIZE}"
-            echo "- Debug signing: @@ steps.signing.outputs.debug_mode @@"
-            echo "- Debug SHA-1: @@ steps.signing.outputs.debug_sha1 @@"
+            echo "- Debug signing: ${{ steps.signing.outputs.debug_mode }}"
+            echo "- Debug SHA-1: ${{ steps.signing.outputs.debug_sha1 }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "@@ steps.signing.outputs.release_enabled @@" = "true" ]; then
+          if [ "${{ steps.signing.outputs.release_enabled }}" = "true" ]; then
             RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
             test -f "$RELEASE_APK"
             RELEASE_SIZE=$(ls -lh "$RELEASE_APK" | awk '{print $5}')
@@ -123,20 +123,20 @@ jobs:
             {
               echo "- Release APK: ${RELEASE_SIZE}"
               echo "- Release signing: permanent upload keystore (alias=upload)"
-              echo "- Release SHA-1: @@ steps.signing.outputs.release_sha1 @@"
+              echo "- Release SHA-1: ${{ steps.signing.outputs.release_sha1 }}"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Publish APKs to GitHub Releases
         env:
-          GH_TOKEN: @@ github.token @@
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           TAG="build-${GITHUB_RUN_NUMBER}"
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           NOTES="مدونة الكامل — ${APP_VERSION_NAME} (build ${GITHUB_RUN_NUMBER})
-          Debug APK: @@ steps.verify.outputs.debug_size @@
-          Debug SHA-1: @@ steps.signing.outputs.debug_sha1 @@"
+          Debug APK: ${{ steps.verify.outputs.debug_size }}
+          Debug SHA-1: ${{ steps.signing.outputs.debug_sha1 }}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" "$DEBUG_APK" \
               --title "مدونة الكامل - ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" \
@@ -145,6 +145,6 @@ jobs:
             gh release upload "$TAG" "$DEBUG_APK" --clobber
           fi
 
-          if [ "@@ steps.signing.outputs.release_enabled @@" = "true" ]; then
+          if [ "${{ steps.signing.outputs.release_enabled }}" = "true" ]; then
             gh release upload "$TAG" "app/build/outputs/apk/release/app-release.apk" --clobber
           fi
