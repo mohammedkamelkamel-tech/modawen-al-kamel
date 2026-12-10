@@ -19,7 +19,7 @@ object OfflineLicenseConfig {
    * يمكن استبداله تلقائياً وقت البناء عبر متغير البيئة / سر GitHub:
    * `LICENSE_PUBLIC_KEY_B64` (أو عبر استبدال هذه القيمة بمفتاحك العام من أداة license_generator.py).
    */
-  const val DEFAULT_PUBLIC_KEY_B64 = "9lxW7f9jXrcjMus1274y134mmqUXSlg4mWawru193jA="
+  const val DEFAULT_PUBLIC_KEY_B64 = "zrBUozuizTJr59uMUNO76jM0/9DgE+1+Q8Af+ePcuHQ="
 
   fun resolvedPublicKeyBase64(): String {
     val fromBuildConfig = runCatching { BuildConfig.LICENSE_PUBLIC_KEY_B64.trim() }.getOrDefault("")
