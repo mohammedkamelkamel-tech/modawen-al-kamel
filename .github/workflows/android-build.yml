@@ -350,59 +350,76 @@ jobs:
             echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build signed APK
+      - name: Prepare stable debug signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Modawen Al-Kamel Debug,O=Modawen,C=YE"
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+
+      - name: Build both Debug and signed Release APKs
         shell: bash
         env:
           LICENSE_PUBLIC_KEY_B64: ${{ secrets.LICENSE_PUBLIC_KEY_B64 }}
-        run: gradle --no-daemon ${{ steps.signing.outputs.build_task }} --stacktrace
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:assembleDebug :app:assembleRelease --stacktrace
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          test -f app/build/outputs/apk/release/app-release.apk
 
-      - name: Verify APK signature and size
+      - name: Verify both APKs and write build summary
         id: verify
         shell: bash
         run: |
           set -euo pipefail
-          APK="${{ steps.signing.outputs.apk_path }}"
-          test -f "$APK"
-          APK_SIZE=$(ls -lh "$APK" | awk '{print $5}')
-          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$DEBUG_APK"
+          test -f "$RELEASE_APK"
+          DEBUG_SIZE=$(ls -lh "$DEBUG_APK" | awk '{print $5}')
+          RELEASE_SIZE=$(ls -lh "$RELEASE_APK" | awk '{print $5}')
+          echo "debug_size=${DEBUG_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "release_size=${RELEASE_SIZE}" >> "$GITHUB_OUTPUT"
           {
             echo "### مدونة الكامل — ملخص البناء والتوقيع"
             echo "- **المعرف:** \`com.aistudio.modawenalkamel.mk74pz\`"
             echo "- **الإصدار:** \`${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
-            echo "- **حجم الـ APK:** \`${APK_SIZE}\`"
-            echo "- **وضع التوقيع:** ${{ steps.signing.outputs.build_label }}"
-            echo "- **بصمة SHA-1:** \`${{ steps.signing.outputs.sha1 }}\`"
-            if [ "${{ steps.signing.outputs.signing_mode }}" = "cached_fallback" ]; then
-              echo ""
-              echo "> لتثبيت المفتاح بشكل دائم للأبد، أضف الأسرار تحت **Settings → Secrets and variables → Actions → Repository secrets**:"
-              echo "> - للتوقيع الدائم (Release): \`KEYSTORE_BASE64\` و \`STORE_PASSWORD\` و \`KEY_PASSWORD\` (واختيارياً \`KEY_ALIAS\`)."
-              echo "> - أو للتوقيع الموحّد مع المشروع (Debug): \`DEBUG_KEYSTORE_BASE64\`."
-            fi
+            echo "- **Debug APK:** \`${DEBUG_SIZE}\`"
+            echo "- **Release APK:** \`${RELEASE_SIZE}\`"
+            echo "- **توقيع Release:** ${{ steps.signing.outputs.build_label }}"
+            echo "- **بصمة SHA-1 Release:** \`${{ steps.signing.outputs.sha1 }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload signed APK artifact
+
+      - name: Upload Debug and Release APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: modawen-al-kamel-apk-${{ env.APP_VERSION_NAME }}
-          path: ${{ steps.signing.outputs.apk_path }}
+          name: modawen-al-kamel-apks-${{ env.APP_VERSION_NAME }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
           retention-days: 30
 
-      - name: Publish signed APK to GitHub Releases
+
+      - name: Publish Debug and Release APKs to GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APK="${{ steps.signing.outputs.apk_path }}"
           TAG="build-${GITHUB_RUN_NUMBER}"
-          NOTES="نسخة محدثة من تطبيق مدونة الكامل (${{ steps.signing.outputs.build_label }}).
-          - رقم الإصدار (versionCode): ${APP_VERSION_CODE} (${APP_VERSION_NAME})
-          - حجم الـ APK: ${{ steps.verify.outputs.apk_size }}
-          - بصمة SHA-1: \`${{ steps.signing.outputs.sha1 }}\`"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          NOTES="نسختا Debug وRelease من مدونة الكامل.
+          - الإصدار: ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})
+          - Debug APK: ${{ steps.verify.outputs.debug_size }}
+          - Release APK: ${{ steps.verify.outputs.release_size }}
+          - توقيع Release: ${{ steps.signing.outputs.build_label }}
+          - بصمة SHA-1 Release: \`${{ steps.signing.outputs.sha1 }}\`"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$APK" \
-              --title "مدونة الكامل - تحديث ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" \
-              --notes "$NOTES"
+            gh release create "$TAG" "$DEBUG_APK" "$RELEASE_APK" --title "مدونة الكامل - تحديث ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" --notes "$NOTES"
           else
-            gh release upload "$TAG" "$APK" --clobber
+            gh release upload "$TAG" "$DEBUG_APK" "$RELEASE_APK" --clobber
           fi
