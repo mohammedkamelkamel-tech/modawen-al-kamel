@@ -134,6 +134,8 @@ import kotlinx.coroutines.launch
 fun MainScreen(
   viewModel: MainViewModel,
   modifier: Modifier = Modifier,
+  pendingDriveDeepLink: com.example.PendingDriveDeepLink? = null,
+  onConsumeDriveDeepLink: () -> Unit = {},
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val selectedAccountIdForDetails by viewModel.selectedAccountIdForDetails.collectAsStateWithLifecycle()
@@ -167,7 +169,7 @@ fun MainScreen(
     runCatching {
       driveConsentLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
     }.onFailure {
-      viewModel.clearPendingDriveConsent()
+      viewModel.onDriveConsentLaunchFailed(context)
     }
   }
 
@@ -178,6 +180,18 @@ fun MainScreen(
     }.onFailure {
       viewModel.clearPendingDriveSignInIntent()
     }
+  }
+
+  LaunchedEffect(pendingDriveDeepLink?.id, isSessionUnlocked, launchLockChecked) {
+    val link = pendingDriveDeepLink ?: return@LaunchedEffect
+    if (!launchLockChecked || !isSessionUnlocked) return@LaunchedEffect
+    isSearchScreenOpen = false
+    viewModel.handleNotificationDeepLink(
+      context = context,
+      openDriveSync = link.openDriveSync,
+      triggerDriveAuth = link.triggerDriveAuth,
+    )
+    onConsumeDriveDeepLink()
   }
 
   LaunchedEffect(statusMessage) {

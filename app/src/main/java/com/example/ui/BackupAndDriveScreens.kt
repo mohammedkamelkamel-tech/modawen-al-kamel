@@ -434,7 +434,11 @@ fun DriveSyncScreen(
             errorTimestamp = backupPrefsState.lastDriveErrorAt,
             onAuthorizeNow = {
               requestNotificationPermissionIfNeeded()
-              viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
+              viewModel.authorizeAndPrepareDriveFolder(
+                context = context,
+                accountEmail = settings.driveAccountEmail,
+                forceInteractive = true,
+              )
             },
             onSignInWithGoogle = {
               requestNotificationPermissionIfNeeded()
@@ -461,7 +465,11 @@ fun DriveSyncScreen(
           linkedSafFolderLabel = backupPrefsState.driveFolderLabel,
           onAuthorizeClick = {
             requestNotificationPermissionIfNeeded()
-            viewModel.authorizeAndPrepareDriveFolder(context, settings.driveAccountEmail)
+            viewModel.authorizeAndPrepareDriveFolder(
+              context = context,
+              accountEmail = settings.driveAccountEmail,
+              forceInteractive = true,
+            )
           },
           onGoogleSignInClick = {
             requestNotificationPermissionIfNeeded()
@@ -1181,48 +1189,41 @@ private fun DriveSyncAlertBanner(
       }
       if (isAuthError) {
         Button(
-          onClick = onLinkSafFolder,
+          onClick = onAuthorizeNow,
           colors = ButtonDefaults.buttonColors(
-            containerColor = RestoreGreen,
+            containerColor = ModawenBlue,
             contentColor = Color.White,
           ),
           modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .testTag("banner_link_drive_saf_folder_button"),
+            .height(48.dp)
+            .testTag("reauthorize_drive_now_button"),
         ) {
-          Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
+          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
           Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "ربط مجلد Drive السحابي الدائم (SAF) كبديل مباشر",
-            fontWeight = FontWeight.Bold,
-          )
+          Text("تفويض Google Drive الآن", fontWeight = FontWeight.Bold)
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Button(
-            onClick = onAuthorizeNow,
-            colors = ButtonDefaults.buttonColors(
-              containerColor = ModawenBlue,
-              contentColor = Color.White,
-            ),
-            modifier = Modifier
-              .weight(1f)
-              .testTag("reauthorize_drive_now_button"),
-          ) {
-            Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("تفويض OAuth")
-          }
           OutlinedButton(
             onClick = onSignInWithGoogle,
             modifier = Modifier
               .weight(1f)
+              .height(44.dp)
               .testTag("signin_drive_fallback_banner_button"),
           ) {
             Text("حساب Google")
+          }
+          OutlinedButton(
+            onClick = onLinkSafFolder,
+            modifier = Modifier
+              .weight(1f)
+              .height(44.dp)
+              .testTag("banner_link_drive_saf_folder_button"),
+          ) {
+            Text("ربط مجلد SAF")
           }
         }
         Row(

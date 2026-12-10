@@ -17,16 +17,20 @@ class HourlyDriveSyncWorker(
     val outcome = runCatching {
       BackupExecutionCoordinator.executeHourlySyncWithResult(applicationContext)
     }.getOrElse { err ->
-      BackupExecutionCoordinator.postDriveErrorNotification(
-        context = applicationContext,
-        title = "مدونة الكامل • فشلت المزامنة الساعية",
-        reason = "حدث خطأ غير متوقع أثناء المزامنة الساعية مع Google Drive: ${err.localizedMessage ?: "خطأ غير معروف"}",
-      )
-      return Result.retry()
+      val isTransient = GoogleDriveRestClient.isTransientNetworkOrServiceError(err)
+      if (!isTransient) {
+        BackupExecutionCoordinator.postDriveErrorNotification(
+          context = applicationContext,
+          title = "مدونة الكامل • فشلت المزامنة الساعية",
+          reason = "حدث خطأ غير متوقع أثناء المزامنة الساعية مع Google Drive: ${err.localizedMessage ?: "خطأ غير معروف"}",
+        )
+      }
+      return if (isTransient) Result.retry() else Result.success()
     }
 
     return when {
       outcome.success -> Result.success()
+      outcome.driveAuthMissing -> Result.success()
       outcome.driveOfflineFailed -> Result.retry()
       else -> Result.success()
     }

@@ -40,11 +40,15 @@ data class BackupExecutionResult(
  */
 object BackupExecutionCoordinator {
 
+  const val EXTRA_OPEN_DRIVE_SYNC = "extra_open_drive_sync"
+  const val EXTRA_TRIGGER_DRIVE_AUTH = "extra_trigger_drive_auth"
+
   private const val CHANNEL_ID_DRIVE_BACKUP = "modawen_drive_sync"
   private const val CHANNEL_ID_DRIVE_ERROR = "modawen_drive_sync_error"
   private const val NOTIFICATION_ID_DRIVE_BACKUP = 7102
   private const val NOTIFICATION_ID_HOURLY_SYNC = 7104
   private const val NOTIFICATION_ID_DRIVE_ERROR = 7103
+  private const val REQUEST_CODE_DRIVE_AUTH_ACTION = 7199
   private val backupMutex = Mutex()
 
   suspend fun executeScheduledBackup(
@@ -266,6 +270,7 @@ object BackupExecutionCoordinator {
                   else -> "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
                 },
                 reason = uploadOutcome.reasonAr,
+                isAuthRequired = uploadOutcome.isAuthError,
               )
               return@withLock BackupExecutionResult(
                 success = false,
@@ -469,12 +474,21 @@ object BackupExecutionCoordinator {
     context: Context,
     title: String,
     reason: String,
+    isAuthRequired: Boolean = false,
   ) {
     if (!hasNotificationPermission(context)) return
+    if (isAuthRequired && AutoBackupPreferences.isAuthNotificationPosted(context)) {
+      return
+    }
     ensureErrorNotificationChannel(context)
-    val pendingIntent = createMainActivityPendingIntent(context, NOTIFICATION_ID_DRIVE_ERROR)
+    val pendingIntent = createMainActivityPendingIntent(
+      context = context,
+      requestCode = if (isAuthRequired) REQUEST_CODE_DRIVE_AUTH_ACTION else NOTIFICATION_ID_DRIVE_ERROR,
+      openDriveSync = true,
+      triggerDriveAuth = isAuthRequired,
+    )
 
-    val notification = NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_ERROR)
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_ERROR)
       .setSmallIcon(R.mipmap.ic_launcher)
       .setContentTitle(title)
       .setContentText(reason)
@@ -482,10 +496,20 @@ object BackupExecutionCoordinator {
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setContentIntent(pendingIntent)
       .setAutoCancel(true)
-      .build()
+
+    if (isAuthRequired) {
+      builder.addAction(
+        0,
+        "تفويض Google Drive الآن",
+        pendingIntent,
+      )
+    }
 
     runCatching {
-      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_DRIVE_ERROR, notification)
+      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_DRIVE_ERROR, builder.build())
+      if (isAuthRequired) {
+        AutoBackupPreferences.setAuthNotificationPosted(context, true)
+      }
     }
   }
 
@@ -553,7 +577,8 @@ object BackupExecutionCoordinator {
     )
   }
 
-  private fun clearErrorNotification(context: Context) {
+  fun clearErrorNotification(context: Context) {
+    AutoBackupPreferences.setAuthNotificationPosted(context, false)
     runCatching {
       NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_DRIVE_ERROR)
     }
@@ -570,9 +595,22 @@ object BackupExecutionCoordinator {
     }
   }
 
-  private fun createMainActivityPendingIntent(context: Context, requestCode: Int): PendingIntent {
+  private fun createMainActivityPendingIntent(
+    context: Context,
+    requestCode: Int,
+    openDriveSync: Boolean = false,
+    triggerDriveAuth: Boolean = false,
+  ): PendingIntent {
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+        Intent.FLAG_ACTIVITY_SINGLE_TOP
+      if (openDriveSync) {
+        putExtra(EXTRA_OPEN_DRIVE_SYNC, true)
+      }
+      if (triggerDriveAuth) {
+        putExtra(EXTRA_TRIGGER_DRIVE_AUTH, true)
+      }
     }
     return PendingIntent.getActivity(
       context,

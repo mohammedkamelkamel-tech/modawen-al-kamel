@@ -28,18 +28,22 @@ class DailyDriveBackupWorker(
         isRetryUpload = isRetryUpload,
       )
     }.getOrElse { err ->
-      BackupExecutionCoordinator.postDriveErrorNotification(
-        context = applicationContext,
-        title = "مدونة الكامل • تعذر النسخ الاحتياطي التلقائي",
-        reason = "خطأ غير متوقع أثناء النسخ الاحتياطي التلقائي: ${err.localizedMessage ?: "خطأ"}",
-      )
-      return Result.retry()
+      val isTransient = GoogleDriveRestClient.isTransientNetworkOrServiceError(err)
+      if (!isTransient) {
+        BackupExecutionCoordinator.postDriveErrorNotification(
+          context = applicationContext,
+          title = "مدونة الكامل • تعذر النسخ الاحتياطي التلقائي",
+          reason = "خطأ غير متوقع أثناء النسخ الاحتياطي التلقائي: ${err.localizedMessage ?: "خطأ"}",
+        )
+      }
+      return if (isTransient) Result.retry() else Result.success()
     }
 
     return when {
-      isRetryUpload && outcome.driveOfflineFailed -> Result.retry()
+      outcome.driveAuthMissing -> Result.success()
+      outcome.driveOfflineFailed -> Result.retry()
       outcome.success || outcome.localSaved -> Result.success()
-      else -> Result.retry()
+      else -> Result.success()
     }
   }
 

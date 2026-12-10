@@ -56,6 +56,7 @@ object AutoBackupPreferences {
   private const val KEY_DRIVE_APP_FOLDER_ID = "drive_app_folder_id"
   private const val KEY_DRIVE_APP_FOLDER_NAME = "drive_app_folder_name"
   private const val KEY_DRIVE_AUTHORIZED = "drive_oauth_authorized"
+  private const val KEY_DRIVE_AUTH_NOTIFIED = "drive_auth_notification_posted"
   private const val KEY_HOURLY_SYNC_ENABLED = "hourly_drive_sync_enabled"
   private const val KEY_LAST_HOURLY_SYNC_AT = "last_hourly_drive_sync_at"
   private const val KEY_LAST_SYNC_STATUS_MSG = "last_drive_sync_status_msg"
@@ -184,9 +185,30 @@ object AutoBackupPreferences {
       .getBoolean(KEY_HOURLY_SYNC_ENABLED, true)
   }
 
+  fun isAuthNotificationPosted(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_DRIVE_AUTH_NOTIFIED, false)
+  }
+
+  fun setAuthNotificationPosted(context: Context, posted: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+      putBoolean(KEY_DRIVE_AUTH_NOTIFIED, posted)
+    }
+  }
+
   fun setDriveAuthorized(context: Context, authorized: Boolean) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putBoolean(KEY_DRIVE_AUTHORIZED, authorized)
+      if (authorized) {
+        putBoolean(KEY_DRIVE_AUTH_NOTIFIED, false)
+        val currentCategory = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+          .getString(KEY_DRIVE_ERROR_CATEGORY, null)
+        if (currentCategory == DriveErrorCategory.AUTH_REQUIRED.name) {
+          putString(KEY_DRIVE_ERROR_CATEGORY, DriveErrorCategory.NONE.name)
+          remove(KEY_DRIVE_LAST_ERROR)
+          remove(KEY_DRIVE_LAST_ERROR_AT)
+        }
+      }
     }
     refreshState(context)
   }
@@ -200,6 +222,7 @@ object AutoBackupPreferences {
       putString(KEY_DRIVE_APP_FOLDER_ID, folderId)
       putString(KEY_DRIVE_APP_FOLDER_NAME, folderName)
       putBoolean(KEY_DRIVE_AUTHORIZED, true)
+      putBoolean(KEY_DRIVE_AUTH_NOTIFIED, false)
     }
     refreshState(context)
   }
@@ -276,6 +299,7 @@ object AutoBackupPreferences {
   fun clearDriveOfflineError(context: Context) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putBoolean(KEY_DRIVE_RETRY_PENDING, false)
+      putBoolean(KEY_DRIVE_AUTH_NOTIFIED, false)
       putString(KEY_DRIVE_ERROR_CATEGORY, DriveErrorCategory.NONE.name)
       remove(KEY_DRIVE_LAST_ERROR)
       remove(KEY_DRIVE_LAST_ERROR_AT)

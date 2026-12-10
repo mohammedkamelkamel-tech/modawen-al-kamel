@@ -23,7 +23,9 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -40,6 +42,8 @@ sealed interface DriveAuthResult {
   data class NeedsUserConsent(
     val pendingIntent: PendingIntent? = null,
     val fallbackSignInIntent: Intent? = null,
+    val isFallbackRecoverableConsent: Boolean = false,
+    val resolvedEmail: String? = null,
   ) : DriveAuthResult
   data class Failed(
     val reasonAr: String,
@@ -50,7 +54,11 @@ sealed interface DriveAuthResult {
 sealed interface GoogleSignInTokenResult {
   data class Success(val accessToken: String, val email: String?) : GoogleSignInTokenResult
   data class RecoverableConsentNeeded(val intent: Intent, val email: String?) : GoogleSignInTokenResult
-  data class Failure(val reasonAr: String, val isCancelled: Boolean = false) : GoogleSignInTokenResult
+  data class Failure(
+    val reasonAr: String,
+    val isCancelled: Boolean = false,
+    val isTransientNetworkError: Boolean = false,
+  ) : GoogleSignInTokenResult
 }
 
 data class DriveFolderInfo(
@@ -96,6 +104,7 @@ object GoogleDriveRestClient {
   const val APP_DRIVE_FOLDER_DISPLAY_AR = "Modawen Al-Kamel (مدونة الكامل)"
 
   private const val DRIVE_FILES_ENDPOINT = "https://www.googleapis.com/drive/v3/files"
+  private const val DRIVE_ABOUT_ENDPOINT = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"
   private const val DRIVE_UPLOAD_ENDPOINT = "https://www.googleapis.com/upload/drive/v3/files"
   private const val FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
   private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -166,6 +175,9 @@ object GoogleDriveRestClient {
       val result = runCatching {
         Tasks.await(client.authorize(buildAuthorizationRequest(effectiveEmail)), 20, TimeUnit.SECONDS)
       }.getOrElse { firstErr ->
+        if (isTransientNetworkOrServiceError(firstErr)) {
+          throw firstErr
+        }
         // في حال عدم تطابق الحساب المحدد مع حسابات الجهاز المسجلة، نحاول بدون تقييد الحساب
         if (!effectiveEmail.isNullOrBlank()) {
           Tasks.await(client.authorize(buildAuthorizationRequest(null)), 20, TimeUnit.SECONDS)
@@ -177,25 +189,26 @@ object GoogleDriveRestClient {
       pendingIntent = result.pendingIntent
       val token = result.accessToken
       if (!result.hasResolution() && !token.isNullOrBlank()) {
+        val resolvedEmail = effectiveEmail
+          ?: resolveLastSignedInEmail(context)
+          ?: fetchAuthorizedAccountEmail(token)
         DriveAuthTokenManager.saveToken(
           context = context,
           accessToken = token,
-          accountEmail = effectiveEmail,
+          accountEmail = resolvedEmail,
           grantMethod = "AUTHORIZATION_CLIENT",
         )
         return@withContext DriveAuthResult.Authorized(token)
       }
     } catch (err: Exception) {
       authClientError = err
-      val apiEx = (err as? ApiException) ?: (err.cause as? ApiException)
-      if (apiEx != null && (apiEx.statusCode == CommonStatusCodes.NETWORK_ERROR ||
-          apiEx.statusCode == CommonStatusCodes.TIMEOUT)
-      ) {
+      val apiEx = findApiException(err)
+      if (apiEx != null && isTransientApiStatusCode(apiEx.statusCode)) {
         return@withContext mapAuthorizationApiException(apiEx, context)
       }
-      if (apiEx == null && (err is IOException || err.cause is IOException)) {
+      if (isTransientNetworkOrServiceError(err)) {
         return@withContext DriveAuthResult.Failed(
-          reasonAr = "تعذر تفويض Google Drive لعدم توفر اتصال مستقر بالإنترنت.",
+          reasonAr = "تعذر تفويض Google Drive مؤقتاً لعدم توفر اتصال مستقر أو تأخر الاستجابة. ستُعاد المحاولة تلقائياً.",
           isRecoverableOffline = true,
         )
       }
@@ -204,24 +217,38 @@ object GoogleDriveRestClient {
     // محاولة الاسترجاع أو التجديد الصامت عبر GoogleSignIn / GoogleAuthUtil للخلفية وإعادة التشغيل
     val silentOutcome = tryAcquireSilentTokenViaGoogleSignInOrAuthUtil(context, effectiveEmail)
     if (silentOutcome.accessToken != null) {
+      val resolvedEmail = silentOutcome.resolvedEmail
+        ?: effectiveEmail
+        ?: fetchAuthorizedAccountEmail(silentOutcome.accessToken)
       DriveAuthTokenManager.saveToken(
         context = context,
         accessToken = silentOutcome.accessToken,
-        accountEmail = silentOutcome.resolvedEmail ?: effectiveEmail,
+        accountEmail = resolvedEmail,
         grantMethod = silentOutcome.methodName,
       )
       return@withContext DriveAuthResult.Authorized(silentOutcome.accessToken)
     }
 
-    val apiEx = (authClientError as? ApiException) ?: (authClientError?.cause as? ApiException)
+    if (silentOutcome.transientNetworkError) {
+      return@withContext DriveAuthResult.Failed(
+        reasonAr = silentOutcome.transientErrorReasonAr
+          ?: "تعذر تجديد تفويض Google Drive مؤقتاً بسبب الشبكة. ستُعاد المحاولة تلقائياً دون فقدان التفويض.",
+        isRecoverableOffline = true,
+      )
+    }
+
+    val apiEx = authClientError?.let { findApiException(it) }
     if (apiEx != null && apiEx.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
       return@withContext mapAuthorizationApiException(apiEx, context)
     }
 
     if (pendingIntent != null || silentOutcome.recoverableIntent != null) {
+      val hasRecoverable = silentOutcome.recoverableIntent != null
       return@withContext DriveAuthResult.NeedsUserConsent(
         pendingIntent = pendingIntent,
         fallbackSignInIntent = silentOutcome.recoverableIntent ?: buildGoogleSignInIntent(context, null),
+        isFallbackRecoverableConsent = hasRecoverable,
+        resolvedEmail = silentOutcome.resolvedEmail ?: effectiveEmail,
       )
     }
 
@@ -234,6 +261,8 @@ object GoogleDriveRestClient {
           return@withContext DriveAuthResult.NeedsUserConsent(
             pendingIntent = null,
             fallbackSignInIntent = signInIntent,
+            isFallbackRecoverableConsent = false,
+            resolvedEmail = effectiveEmail,
           )
         }
       }
@@ -245,6 +274,8 @@ object GoogleDriveRestClient {
       return@withContext DriveAuthResult.NeedsUserConsent(
         pendingIntent = null,
         fallbackSignInIntent = fallbackSignIn,
+        isFallbackRecoverableConsent = false,
+        resolvedEmail = effectiveEmail,
       )
     }
 
@@ -266,14 +297,27 @@ object GoogleDriveRestClient {
 
     val authClientToken = runCatching {
       val client = Identity.getAuthorizationClient(context)
-      val res = Tasks.await(client.authorize(buildAuthorizationRequest(effectiveEmail)), 15, TimeUnit.SECONDS)
-      if (!res.hasResolution()) res.accessToken else null
+      val firstRes = runCatching {
+        Tasks.await(client.authorize(buildAuthorizationRequest(effectiveEmail)), 15, TimeUnit.SECONDS)
+      }.getOrNull()
+      val tokenFromFirst = if (firstRes != null && !firstRes.hasResolution()) firstRes.accessToken else null
+      if (!tokenFromFirst.isNullOrBlank()) {
+        tokenFromFirst
+      } else if (!effectiveEmail.isNullOrBlank()) {
+        val fallbackRes = Tasks.await(client.authorize(buildAuthorizationRequest(null)), 15, TimeUnit.SECONDS)
+        if (!fallbackRes.hasResolution()) fallbackRes.accessToken else null
+      } else {
+        null
+      }
     }.getOrNull()
     if (!authClientToken.isNullOrBlank()) {
+      val resolvedEmail = effectiveEmail
+        ?: resolveLastSignedInEmail(context)
+        ?: fetchAuthorizedAccountEmail(authClientToken)
       DriveAuthTokenManager.saveToken(
         context = context,
         accessToken = authClientToken,
-        accountEmail = effectiveEmail,
+        accountEmail = resolvedEmail,
         grantMethod = "AUTHORIZATION_CLIENT",
       )
       return@withContext authClientToken
@@ -281,10 +325,13 @@ object GoogleDriveRestClient {
 
     val silent = tryAcquireSilentTokenViaGoogleSignInOrAuthUtil(context, effectiveEmail)
     if (!silent.accessToken.isNullOrBlank()) {
+      val resolvedEmail = silent.resolvedEmail
+        ?: effectiveEmail
+        ?: fetchAuthorizedAccountEmail(silent.accessToken)
       DriveAuthTokenManager.saveToken(
         context = context,
         accessToken = silent.accessToken,
-        accountEmail = silent.resolvedEmail ?: effectiveEmail,
+        accountEmail = resolvedEmail,
         grantMethod = silent.methodName,
       )
       return@withContext silent.accessToken
@@ -378,9 +425,11 @@ object GoogleDriveRestClient {
         isCancelled = true,
       )
     }
+    var resolvedEmail: String? = fallbackEmail?.trim()?.takeIf { it.isNotBlank() }
     try {
       val account = GoogleSignIn.getSignedInAccountFromIntent(intent).getResult(ApiException::class.java)
-      val email = account.email?.trim()?.takeIf { it.isNotBlank() } ?: fallbackEmail?.trim()
+      val email = account.email?.trim()?.takeIf { it.isNotBlank() } ?: resolvedEmail
+      resolvedEmail = email
       val androidAccount = account.account
         ?: email?.let { Account(it, "com.google") }
         ?: return@withContext GoogleSignInTokenResult.Failure(
@@ -390,18 +439,19 @@ object GoogleDriveRestClient {
       if (token.isBlank()) {
         return@withContext GoogleSignInTokenResult.Failure("لم يتم إصدار رمز وصول صالح من Google.")
       }
+      val finalEmail = email ?: fetchAuthorizedAccountEmail(token)
       DriveAuthTokenManager.saveToken(
         context = context,
         accessToken = token,
-        accountEmail = email,
+        accountEmail = finalEmail,
         grantMethod = "GOOGLE_SIGN_IN",
       )
       AutoBackupPreferences.clearDriveOfflineError(context)
-      GoogleSignInTokenResult.Success(accessToken = token, email = email)
+      GoogleSignInTokenResult.Success(accessToken = token, email = finalEmail)
     } catch (recoverable: UserRecoverableAuthException) {
       val recoverIntent = recoverable.intent
       if (recoverIntent != null) {
-        GoogleSignInTokenResult.RecoverableConsentNeeded(recoverIntent, fallbackEmail)
+        GoogleSignInTokenResult.RecoverableConsentNeeded(recoverIntent, resolvedEmail)
       } else {
         GoogleSignInTokenResult.Failure("يتطلب الحساب منح صلاحية Google Drive يدوياً.")
       }
@@ -412,17 +462,123 @@ object GoogleDriveRestClient {
           isCancelled = true,
         )
       } else {
+        val mapped = mapAuthorizationApiException(apiEx, context)
         GoogleSignInTokenResult.Failure(
-          reasonAr = mapAuthorizationApiException(apiEx, context).reasonAr,
+          reasonAr = mapped.reasonAr,
           isCancelled = false,
+          isTransientNetworkError = mapped.isRecoverableOffline,
         )
       }
     } catch (err: Exception) {
+      val transient = isTransientNetworkOrServiceError(err)
       GoogleSignInTokenResult.Failure(
-        reasonAr = "تعذر إتمام تفويض Google Drive: ${err.localizedMessage ?: "خطأ غير متوقع"}",
+        reasonAr = if (transient) {
+          "تعذر إتمام تفويض Google Drive مؤقتاً بسبب الاتصال بالإنترنت. يرجى المحاولة مجدداً."
+        } else {
+          "تعذر إتمام تفويض Google Drive: ${err.localizedMessage ?: "خطأ غير متوقع"}"
+        },
         isCancelled = false,
+        isTransientNetworkError = transient,
       )
     }
+  }
+
+  /**
+   * إكمال استخراج وحفظ رمز الوصول بعد موافقة المستخدم داخل نافذة UserRecoverableAuthException
+   * (نتيجة هذه النافذة ليست GoogleSignIn Intent وإنما تفويض مباشر للـ scope عبر GoogleAuthUtil).
+   */
+  @Suppress("DEPRECATION")
+  suspend fun completeRecoverableConsentToken(
+    context: Context,
+    accountEmail: String? = null,
+  ): GoogleSignInTokenResult = withContext(Dispatchers.IO) {
+    val effectiveEmail = accountEmail?.trim()?.takeIf { it.contains("@") }
+      ?: resolveLastSignedInEmail(context)
+      ?: DriveAuthTokenManager.getAuthorizedEmail(context)
+    val scopeUri = "oauth2:$DRIVE_FILE_SCOPE"
+
+    try {
+      if (!effectiveEmail.isNullOrBlank()) {
+        val token = GoogleAuthUtil.getToken(context, Account(effectiveEmail, "com.google"), scopeUri)
+        if (token.isNotBlank()) {
+          DriveAuthTokenManager.saveToken(
+            context = context,
+            accessToken = token,
+            accountEmail = effectiveEmail,
+            grantMethod = "GOOGLE_AUTH_UTIL",
+          )
+          AutoBackupPreferences.clearDriveOfflineError(context)
+          return@withContext GoogleSignInTokenResult.Success(accessToken = token, email = effectiveEmail)
+        }
+      }
+
+      val silentToken = trySilentAuthorizationOnly(context, effectiveEmail)
+      if (!silentToken.isNullOrBlank()) {
+        val finalEmail = effectiveEmail
+          ?: resolveLastSignedInEmail(context)
+          ?: fetchAuthorizedAccountEmail(silentToken)
+        DriveAuthTokenManager.saveToken(
+          context = context,
+          accessToken = silentToken,
+          accountEmail = finalEmail,
+          grantMethod = "GOOGLE_AUTH_UTIL",
+        )
+        AutoBackupPreferences.clearDriveOfflineError(context)
+        return@withContext GoogleSignInTokenResult.Success(accessToken = silentToken, email = finalEmail)
+      }
+
+      GoogleSignInTokenResult.Failure(
+        reasonAr = "لم يتم استلام رمز الوصول بعد الموافقة على الصلاحية. يرجى إعادة المحاولة.",
+      )
+    } catch (recoverable: UserRecoverableAuthException) {
+      val recoverIntent = recoverable.intent
+      if (recoverIntent != null) {
+        GoogleSignInTokenResult.RecoverableConsentNeeded(recoverIntent, effectiveEmail)
+      } else {
+        GoogleSignInTokenResult.Failure("لا يزال الحساب يتطلب منح صلاحية Google Drive.")
+      }
+    } catch (err: Exception) {
+      val transient = isTransientNetworkOrServiceError(err)
+      GoogleSignInTokenResult.Failure(
+        reasonAr = if (transient) {
+          "تعذر إكمال حفظ تفويض Google Drive مؤقتاً بسبب الشبكة. يرجى إعادة المحاولة."
+        } else {
+          "تعذر تثبيت تفويض Google Drive بعد الموافقة: ${err.localizedMessage ?: "خطأ غير متوقع"}"
+        },
+        isTransientNetworkError = transient,
+      )
+    }
+  }
+
+  /**
+   * جلب البريد الإلكتروني المرتبط برمز الوصول الممنوح عبر نقطة about في Drive API v3
+   * لضمان حفظ البريد الدائم للتجديد الصامت في الخلفية حتى عند منح الإذن عبر AuthorizationClient.
+   */
+  suspend fun fetchAuthorizedAccountEmail(accessToken: String): String? = withContext(Dispatchers.IO) {
+    if (accessToken.isBlank()) return@withContext null
+    runCatching {
+      val req = Request.Builder()
+        .url(DRIVE_ABOUT_ENDPOINT)
+        .header("Authorization", "Bearer $accessToken")
+        .get()
+        .build()
+      httpClient.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return@use null
+        val body = resp.body?.string().orEmpty()
+        JSONObject(body)
+          .optJSONObject("user")
+          ?.optString("emailAddress")
+          ?.trim()
+          ?.takeIf { it.contains("@") }
+      }
+    }.getOrNull()
+  }
+
+  @Suppress("DEPRECATION")
+  private fun resolveLastSignedInEmail(context: Context): String? {
+    return runCatching {
+      GoogleSignIn.getLastSignedInAccount(context)?.email?.trim()?.takeIf { it.contains("@") }
+    }.getOrNull()
   }
 
   private data class SilentTokenAttempt(
@@ -430,6 +586,8 @@ object GoogleDriveRestClient {
     val resolvedEmail: String? = null,
     val methodName: String = "GOOGLE_AUTH_UTIL",
     val recoverableIntent: Intent? = null,
+    val transientNetworkError: Boolean = false,
+    val transientErrorReasonAr: String? = null,
   )
 
   @Suppress("DEPRECATION")
@@ -438,7 +596,10 @@ object GoogleDriveRestClient {
     expectedEmail: String?,
   ): SilentTokenAttempt {
     var recoverableIntent: Intent? = null
+    var recoverableEmail: String? = expectedEmail?.trim()?.takeIf { it.contains("@") }
+    var sawTransientNetworkError = false
     val scopeUri = "oauth2:$DRIVE_FILE_SCOPE"
+    val hasStoredGrant = DriveAuthTokenManager.hasPersistentGrant(context)
 
     // 1. الحساب المسجل مسبقاً في GoogleSignIn
     runCatching {
@@ -449,9 +610,12 @@ object GoogleDriveRestClient {
           signedEmail.isNullOrBlank() ||
           signedEmail.equals(expectedEmail, ignoreCase = true)
         val hasScope = GoogleSignIn.hasPermissions(lastSignedIn, Scope(DRIVE_FILE_SCOPE))
-        if (emailMatches && hasScope) {
+        if (emailMatches && (hasScope || hasStoredGrant)) {
           val acct = lastSignedIn.account ?: signedEmail?.let { Account(it, "com.google") }
           if (acct != null) {
+            if (recoverableEmail == null && acct.name.contains("@")) {
+              recoverableEmail = acct.name
+            }
             val token = GoogleAuthUtil.getToken(context, acct, scopeUri)
             if (token.isNotBlank()) {
               return SilentTokenAttempt(
@@ -464,8 +628,11 @@ object GoogleDriveRestClient {
         }
       }
     }.onFailure { err ->
-      if (err is UserRecoverableAuthException && recoverableIntent == null) {
-        recoverableIntent = err.intent
+      val recoverable = findRecoverableAuthException(err)
+      if (recoverable != null && recoverableIntent == null) {
+        recoverableIntent = recoverable.intent
+      } else if (isTransientNetworkOrServiceError(err)) {
+        sawTransientNetworkError = true
       }
     }
 
@@ -475,6 +642,9 @@ object GoogleDriveRestClient {
       val silentAccount = Tasks.await(signInClient.silentSignIn(), 15, TimeUnit.SECONDS)
       val acct = silentAccount.account ?: silentAccount.email?.let { Account(it, "com.google") }
       if (acct != null) {
+        if (recoverableEmail == null && acct.name.contains("@")) {
+          recoverableEmail = acct.name
+        }
         val token = GoogleAuthUtil.getToken(context, acct, scopeUri)
         if (token.isNotBlank()) {
           return SilentTokenAttempt(
@@ -485,32 +655,92 @@ object GoogleDriveRestClient {
         }
       }
     }.onFailure { err ->
-      val cause = (err as? UserRecoverableAuthException) ?: (err.cause as? UserRecoverableAuthException)
-      if (cause != null && recoverableIntent == null) {
-        recoverableIntent = cause.intent
+      val recoverable = findRecoverableAuthException(err)
+      if (recoverable != null && recoverableIntent == null) {
+        recoverableIntent = recoverable.intent
+      } else if (isTransientNetworkOrServiceError(err)) {
+        sawTransientNetworkError = true
       }
     }
 
     // 3. طلب التوكن مباشرة عبر GoogleAuthUtil باستخدام البريد المحفوظ إذا كان التفويض ممنوحاً على مستوى النظام
-    if (!expectedEmail.isNullOrBlank() && expectedEmail.contains("@")) {
+    val directEmail = expectedEmail?.trim()?.takeIf { it.contains("@") }
+      ?: DriveAuthTokenManager.getAuthorizedEmail(context)
+      ?: resolveLastSignedInEmail(context)
+    if (!directEmail.isNullOrBlank() && directEmail.contains("@")) {
       runCatching {
-        val token = GoogleAuthUtil.getToken(context, Account(expectedEmail, "com.google"), scopeUri)
+        val token = GoogleAuthUtil.getToken(context, Account(directEmail, "com.google"), scopeUri)
         if (token.isNotBlank()) {
           return SilentTokenAttempt(
             accessToken = token,
-            resolvedEmail = expectedEmail,
+            resolvedEmail = directEmail,
             methodName = "GOOGLE_AUTH_UTIL",
           )
         }
       }.onFailure { err ->
-        val cause = (err as? UserRecoverableAuthException) ?: (err.cause as? UserRecoverableAuthException)
-        if (cause != null && recoverableIntent == null) {
-          recoverableIntent = cause.intent
+        val recoverable = findRecoverableAuthException(err)
+        if (recoverable != null && recoverableIntent == null) {
+          recoverableIntent = recoverable.intent
+          recoverableEmail = directEmail
+        } else if (isTransientNetworkOrServiceError(err)) {
+          sawTransientNetworkError = true
         }
       }
     }
 
-    return SilentTokenAttempt(recoverableIntent = recoverableIntent)
+    return SilentTokenAttempt(
+      resolvedEmail = recoverableEmail,
+      recoverableIntent = recoverableIntent,
+      transientNetworkError = sawTransientNetworkError && recoverableIntent == null,
+      transientErrorReasonAr = if (sawTransientNetworkError) {
+        "تعذر تجديد رمز الوصول إلى Google Drive مؤقتاً بسبب الشبكة أو تأخر الاستجابة. ستُعاد المحاولة تلقائياً."
+      } else {
+        null
+      },
+    )
+  }
+
+  private fun findRecoverableAuthException(throwable: Throwable): UserRecoverableAuthException? {
+    var cur: Throwable? = throwable
+    repeat(6) {
+      if (cur is UserRecoverableAuthException) return cur
+      cur = cur?.cause ?: return null
+    }
+    return null
+  }
+
+  private fun findApiException(throwable: Throwable): ApiException? {
+    var cur: Throwable? = throwable
+    repeat(6) {
+      if (cur is ApiException) return cur
+      cur = cur?.cause ?: return null
+    }
+    return null
+  }
+
+  internal fun isTransientApiStatusCode(statusCode: Int): Boolean {
+    return statusCode == CommonStatusCodes.NETWORK_ERROR ||
+      statusCode == CommonStatusCodes.TIMEOUT ||
+      statusCode == CommonStatusCodes.INTERNAL_ERROR ||
+      statusCode == CommonStatusCodes.INTERRUPTED ||
+      statusCode == CommonStatusCodes.RECONNECTION_TIMED_OUT ||
+      statusCode == CommonStatusCodes.RECONNECTION_TIMED_OUT_DURING_UPDATE
+  }
+
+  internal fun isTransientNetworkOrServiceError(throwable: Throwable): Boolean {
+    var cur: Throwable? = throwable
+    repeat(6) {
+      val current = cur ?: return false
+      when (current) {
+        is IOException,
+        is TimeoutException,
+        is InterruptedException -> return true
+        is ApiException -> if (isTransientApiStatusCode(current.statusCode)) return true
+        is ExecutionException -> { /* متابعة فحص السبب الداخلي */ }
+      }
+      cur = current.cause
+    }
+    return false
   }
 
   suspend fun ensureAppFolderExists(
@@ -853,19 +1083,47 @@ object GoogleDriveRestClient {
   }
 
   internal fun mapHttpFailure(code: Int, bodyText: String): DriveOperationResult.Failure {
-    val apiMessage = runCatching {
-      JSONObject(bodyText).optJSONObject("error")?.optString("message").orEmpty()
-    }.getOrDefault("")
+    val parsedError = runCatching {
+      val errObj = JSONObject(bodyText).optJSONObject("error")
+      val message = errObj?.optString("message").orEmpty()
+      val reason = errObj?.optJSONArray("errors")
+        ?.optJSONObject(0)
+        ?.optString("reason")
+        .orEmpty()
+      message to reason
+    }.getOrDefault("" to "")
+    val apiMessage = parsedError.first
+    val apiReason = parsedError.second
     val detailSuffix = if (apiMessage.isNotBlank()) " ($apiMessage)" else ""
     return when (code) {
       401 -> DriveOperationResult.Failure(
         reasonAr = "انتهت صلاحية تفويض Google Drive أو لم يتم المصادقة (HTTP 401)$detailSuffix. يرجى إعادة ربط وتفويض الحساب.",
         isAuthError = true,
       )
-      403 -> DriveOperationResult.Failure(
-        reasonAr = "صلاحيات الوصول إلى Google Drive مرفوضة أو غير مكتملة (HTTP 403)$detailSuffix.",
-        isAuthError = true,
-      )
+      403 -> {
+        val transient403 = apiReason.equals("rateLimitExceeded", ignoreCase = true) ||
+          apiReason.equals("userRateLimitExceeded", ignoreCase = true) ||
+          apiReason.equals("sharingRateLimitExceeded", ignoreCase = true) ||
+          apiReason.equals("backendError", ignoreCase = true) ||
+          apiMessage.contains("rate limit", ignoreCase = true) ||
+          apiMessage.contains("quota exceeded", ignoreCase = true) ||
+          bodyText.contains("rateLimitExceeded", ignoreCase = true) ||
+          bodyText.contains("userRateLimitExceeded", ignoreCase = true) ||
+          bodyText.contains("sharingRateLimitExceeded", ignoreCase = true) ||
+          bodyText.contains("backendError", ignoreCase = true)
+        if (transient403) {
+          DriveOperationResult.Failure(
+            reasonAr = "تم تجاوز حد الطلبات المؤقت على Google Drive (HTTP 403)$detailSuffix. ستُعاد المحاولة تلقائياً.",
+            isAuthError = false,
+            isNetworkError = true,
+          )
+        } else {
+          DriveOperationResult.Failure(
+            reasonAr = "صلاحيات الوصول إلى Google Drive مرفوضة أو غير مكتملة (HTTP 403)$detailSuffix.",
+            isAuthError = true,
+          )
+        }
+      }
       404 -> DriveOperationResult.Failure(
         reasonAr = "المجلد أو الملف المطلوب غير موجود على Google Drive (HTTP 404)$detailSuffix.",
       )
@@ -916,8 +1174,12 @@ object GoogleDriveRestClient {
 
     return when (apiEx.statusCode) {
       CommonStatusCodes.NETWORK_ERROR,
-      CommonStatusCodes.TIMEOUT -> DriveAuthResult.Failed(
-        reasonAr = "تعذر تفويض حساب Google Drive لعدم توفر اتصال بالإنترنت (رمز ${apiEx.statusCode}).",
+      CommonStatusCodes.TIMEOUT,
+      CommonStatusCodes.INTERNAL_ERROR,
+      CommonStatusCodes.INTERRUPTED,
+      CommonStatusCodes.RECONNECTION_TIMED_OUT,
+      CommonStatusCodes.RECONNECTION_TIMED_OUT_DURING_UPDATE -> DriveAuthResult.Failed(
+        reasonAr = "تعذر تفويض حساب Google Drive مؤقتاً بسبب الشبكة أو خدمة Google Play (رمز ${apiEx.statusCode}). ستُعاد المحاولة تلقائياً.",
         isRecoverableOffline = true,
       )
       CommonStatusCodes.SIGN_IN_REQUIRED -> DriveAuthResult.Failed(
