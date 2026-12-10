@@ -27,19 +27,19 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore cached fallback debug keystore
+      - name: Restore cached fallback keystore (used only if no Secret is set)
         uses: actions/cache@v4
         with:
           path: .ci-keystore/debug.keystore
           key: modawen-fixed-debug-keystore-v1
 
-      - name: Configure version and signing
+      - name: Configure automatic monotonic versionCode and fixed signing keystore
         id: signing
         env:
-          DEBUG_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           NEXT_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
@@ -47,104 +47,108 @@ jobs:
           echo "APP_VERSION_CODE=${NEXT_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=${NEXT_VERSION_NAME}" >> "$GITHUB_ENV"
 
-          if [ -n "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
+          if [ -n "${RELEASE_KEYSTORE_B64}" ] && [ -n "${RELEASE_STORE_PASSWORD}" ] && [ -n "${RELEASE_KEY_PASSWORD}" ]; then
+            printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
+            if ! keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload >/dev/null 2>&1; then
+              DETECTED_ALIAS=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" | awk -F': ' '/Alias name:/ && !found {print $2; found=1}')
+              if [ -n "${DETECTED_ALIAS}" ]; then
+                echo "Aligning keystore alias '${DETECTED_ALIAS}' -> 'upload' in temporary CI copy (same key & SHA-1)..."
+                keytool -changealias \
+                  -keystore my-upload-key.jks \
+                  -storepass "${RELEASE_STORE_PASSWORD}" \
+                  -alias "${DETECTED_ALIAS}" \
+                  -keypass "${RELEASE_KEY_PASSWORD}" \
+                  -destalias upload
+              fi
+            fi
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${RELEASE_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${RELEASE_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            echo "build_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Release (Permanent GitHub Secret Keystore)" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=permanent_secret" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
             printf '%s' "${DEBUG_KEYSTORE_B64_SECRET}" | tr -d '\r\n ' | base64 --decode > debug.keystore
-            DEBUG_MODE="Permanent DEBUG_KEYSTORE_BASE64 Secret"
+            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug (Permanent DEBUG_KEYSTORE_BASE64 Secret)" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=permanent_secret" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
           elif [ -f "debug.keystore.base64" ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            DEBUG_MODE="Fixed project debug keystore"
+            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug (Fixed Project Keystore)" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=permanent_repo" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
           else
             mkdir -p .ci-keystore
             if [ ! -f ".ci-keystore/debug.keystore" ]; then
-              keytool -genkeypair -v -keystore .ci-keystore/debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
+              keytool -genkeypair -v \
+                -keystore .ci-keystore/debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
                 -dname "CN=Modawen Al-Kamel,O=Modawen,C=YE"
             fi
             cp .ci-keystore/debug.keystore debug.keystore
-            DEBUG_MODE="Cached CI fallback debug keystore"
+            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug (Cached CI Keystore — add GitHub Secret for permanent pinning)" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=cached_fallback" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
           fi
 
-          DEBUG_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
-          echo "debug_sha1=${DEBUG_SHA1}" >> "$GITHUB_OUTPUT"
-          echo "debug_mode=${DEBUG_MODE}" >> "$GITHUB_OUTPUT"
+      - name: Build signed APK
+        run: gradle --no-daemon ${{ steps.signing.outputs.build_task }} --stacktrace
 
-          RELEASE_COUNT=0
-          [ -n "${RELEASE_KEYSTORE_B64}" ] && RELEASE_COUNT=$((RELEASE_COUNT + 1))
-          [ -n "${RELEASE_STORE_PASSWORD}" ] && RELEASE_COUNT=$((RELEASE_COUNT + 1))
-          [ -n "${RELEASE_KEY_PASSWORD}" ] && RELEASE_COUNT=$((RELEASE_COUNT + 1))
-          if [ "$RELEASE_COUNT" -ne 0 ] && [ "$RELEASE_COUNT" -ne 3 ]; then
-            echo "::error::Release signing secrets are incomplete. Add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD together."
-            exit 1
-          fi
-
-          if [ "$RELEASE_COUNT" -eq 3 ]; then
-            printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
-            keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload >/dev/null
-            RELEASE_SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
-            echo "release_enabled=true" >> "$GITHUB_OUTPUT"
-            echo "release_sha1=${RELEASE_SHA1}" >> "$GITHUB_OUTPUT"
-          else
-            echo "release_enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build Debug APK
-        run: gradle --no-daemon :app:assembleDebug --stacktrace
-
-      - name: Build Release APK when permanent signing secrets are configured
-        if: ${{ steps.signing.outputs.release_enabled == 'true' }}
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle --no-daemon :app:assembleRelease --stacktrace
-
-      - name: Verify APK files and write build summary
+      - name: Verify APK signature and size
         id: verify
         run: |
           set -euo pipefail
-          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$DEBUG_APK"
-          DEBUG_SIZE=$(ls -lh "$DEBUG_APK" | awk '{print $5}')
-          echo "debug_size=${DEBUG_SIZE}" >> "$GITHUB_OUTPUT"
+          APK="${{ steps.signing.outputs.apk_path }}"
+          test -f "$APK"
+          APK_SIZE=$(ls -lh "$APK" | awk '{print $5}')
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
           {
             echo "### مدونة الكامل — ملخص البناء والتوقيع"
-            echo "- الإصدار: ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})"
-            echo "- Debug APK: ${DEBUG_SIZE}"
-            echo "- Debug signing: ${{ steps.signing.outputs.debug_mode }}"
-            echo "- Debug SHA-1: ${{ steps.signing.outputs.debug_sha1 }}"
+            echo "- **المعرف:** \`com.aistudio.modawenalkamel.mk74pz\`"
+            echo "- **الإصدار:** \`${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
+            echo "- **حجم الـ APK:** \`${APK_SIZE}\`"
+            echo "- **وضع التوقيع:** ${{ steps.signing.outputs.build_label }}"
+            echo "- **بصمة SHA-1:** \`${{ steps.signing.outputs.sha1 }}\`"
+            if [ "${{ steps.signing.outputs.signing_mode }}" = "cached_fallback" ]; then
+              echo ""
+              echo "> لتثبيت المفتاح بشكل دائم للأبد (حتى بعد انتهاء الكاش المؤقت بعد 7 أيام)، أضف في **Settings → Secrets and variables → Actions**:"
+              echo "> - للتوقيع الموحّد مع المشروع: أضف \`DEBUG_KEYSTORE_BASE64\` (محتوى ملف \`debug.keystore.base64\`)."
+              echo "> - أو لتوقيع Release دائم بمفتاحك الخاص (\`alias=upload\`): أضف \`KEYSTORE_BASE64\` و \`STORE_PASSWORD\` و \`KEY_PASSWORD\`."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "${{ steps.signing.outputs.release_enabled }}" = "true" ]; then
-            RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
-            test -f "$RELEASE_APK"
-            RELEASE_SIZE=$(ls -lh "$RELEASE_APK" | awk '{print $5}')
-            echo "release_size=${RELEASE_SIZE}" >> "$GITHUB_OUTPUT"
-            {
-              echo "- Release APK: ${RELEASE_SIZE}"
-              echo "- Release signing: permanent upload keystore (alias=upload)"
-              echo "- Release SHA-1: ${{ steps.signing.outputs.release_sha1 }}"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Publish APKs to GitHub Releases
+      - name: Publish signed APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          APK="${{ steps.signing.outputs.apk_path }}"
           TAG="build-${GITHUB_RUN_NUMBER}"
-          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
-          NOTES="مدونة الكامل — ${APP_VERSION_NAME} (build ${GITHUB_RUN_NUMBER})
-          Debug APK: ${{ steps.verify.outputs.debug_size }}
-          Debug SHA-1: ${{ steps.signing.outputs.debug_sha1 }}"
+          NOTES="نسخة محدثة من تطبيق مدونة الكامل (${{ steps.signing.outputs.build_label }}).
+          - رقم الإصدار (versionCode): ${APP_VERSION_CODE} (${APP_VERSION_NAME})
+          - حجم الـ APK: ${{ steps.verify.outputs.apk_size }}
+          - بصمة SHA-1: \`${{ steps.signing.outputs.sha1 }}\`"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$DEBUG_APK" \
-              --title "مدونة الكامل - ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" \
+            gh release create "$TAG" "$APK" \
+              --title "مدونة الكامل - تحديث ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" \
               --notes "$NOTES"
           else
-            gh release upload "$TAG" "$DEBUG_APK" --clobber
-          fi
-
-          if [ "${{ steps.signing.outputs.release_enabled }}" = "true" ]; then
-            gh release upload "$TAG" "app/build/outputs/apk/release/app-release.apk" --clobber
+            gh release upload "$TAG" "$APK" --clobber
           fi
