@@ -107,6 +107,8 @@ import com.example.ModawenApplication
 import com.example.R
 import com.example.data.AutoBackupScheduler
 import com.example.data.MessageDispatcher
+import com.example.data.license.LicenseUiState
+import com.example.data.license.OfflineLicenseStore
 import com.example.model.AccountSummary
 import com.example.model.AutoMessageAccountMode
 import com.example.model.LedgerTotals
@@ -151,6 +153,32 @@ fun MainScreen(
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+
+  var licenseState by remember {
+    mutableStateOf(OfflineLicenseStore.evaluateCurrentState(context))
+  }
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        licenseState = OfflineLicenseStore.evaluateCurrentState(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  when (val currentLicense = licenseState) {
+    is LicenseUiState.Unlicensed -> {
+      LicenseActivationScreen(
+        state = currentLicense,
+        onLicenseActivated = { activated -> licenseState = activated },
+        modifier = modifier,
+      )
+      return
+    }
+    is LicenseUiState.Active -> Unit
+  }
 
   var isSessionUnlocked by rememberSaveable { mutableStateOf(false) }
   var launchLockChecked by rememberSaveable { mutableStateOf(false) }
@@ -378,6 +406,16 @@ fun MainScreen(
                     onUpdateSettings = { transform -> viewModel.updateAppSettings(context, transform) },
                     onBack = viewModel::navigateBackToMain,
                   )
+                }
+                DrawerDestination.LICENSE_INFO -> {
+                  val activeLicense = licenseState as? LicenseUiState.Active
+                  if (activeLicense != null) {
+                    LicenseDetailsScreen(
+                      state = activeLicense,
+                      onLicenseUpdated = { updated -> licenseState = updated },
+                      onBack = viewModel::navigateBackToMain,
+                    )
+                  }
                 }
                 DrawerDestination.MAIN_DASHBOARD -> Unit
               }

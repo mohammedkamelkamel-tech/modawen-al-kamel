@@ -71,6 +71,16 @@
 -keep class com.example.data.ArabicNumberToWords { *; }
 -keep class com.example.PendingDriveDeepLink { *; }
 
+# --- Offline Ed25519 Licensing & BouncyCastle RFC 8032 ---
+-keep class com.example.data.license.** { *; }
+-keep class org.bouncycastle.crypto.signers.Ed25519Signer { *; }
+-keep class org.bouncycastle.crypto.params.Ed25519PublicKeyParameters { *; }
+-keep class org.bouncycastle.math.ec.rfc8032.Ed25519 { *; }
+-keep class org.bouncycastle.math.ec.rfc8032.Ed25519$** { *; }
+-keep class org.bouncycastle.math.ec.rfc7748.** { *; }
+-keep class org.bouncycastle.crypto.digests.SHA512Digest { *; }
+-keep class org.bouncycastle.crypto.digests.LongDigest { *; }
+
 # PDFBox-Android reflection / operator / encoding / font loading entry points
 -keep class com.tom_roush.pdfbox.android.PDFBoxResourceLoader { *; }
 -keep class * extends com.tom_roush.pdfbox.contentstream.operator.OperatorProcessor { *; }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -122,6 +123,13 @@ fun ModawenDrawerSheet(
       icon = Icons.Default.AddToDrive,
       iconTint = colors.accentBlue,
       tag = "drawer_item_drive_sync",
+    ),
+    DrawerMenuEntry(
+      destination = DrawerDestination.LICENSE_INFO,
+      labelRes = R.string.nav_license_info,
+      icon = Icons.Default.VerifiedUser,
+      iconTint = colors.creditText,
+      tag = "drawer_item_license_info",
     ),
   )
 

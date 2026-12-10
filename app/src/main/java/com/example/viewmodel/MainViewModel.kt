@@ -72,6 +72,7 @@ enum class DrawerDestination(val titleAr: String) {
   CURRENCIES("إدارة العملات"),
   LOCAL_BACKUP("النسخ الاحتياطي والاسترجاع"),
   DRIVE_SYNC("حفظ البيانات على جوجل درايف"),
+  LICENSE_INFO("ترخيص التطبيق"),
 }
 
 enum class AccountSortOrder(val labelAr: String) {

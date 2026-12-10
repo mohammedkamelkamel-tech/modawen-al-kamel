@@ -58,4 +58,24 @@
     <string name="edit_transaction_title">تعديل عملية</string>
     <string name="delete_transaction">حذف العملية</string>
     <string name="empty_transactions_message">لا توجد عمليات مسجلة لهذا الحساب بعد</string>
+
+    <!-- نظام الترخيص المحلي (Ed25519) -->
+    <string name="nav_license_info">ترخيص التطبيق</string>
+    <string name="license_activation_title">تفعيل ترخيص مدونة الكامل</string>
+    <string name="license_activation_subtitle">ترخيص محلي آمن يعمل بدون إنترنت ومرتبط بمعرّف جهازك الثابت</string>
+    <string name="license_status_unlicensed">النسخة غير مفعّلة</string>
+    <string name="license_status_expired">انتهت صلاحية الترخيص</string>
+    <string name="license_status_active">الترخيص مفعّل بنجاح</string>
+    <string name="license_lifetime_label">دائم مدى الحياة</string>
+    <string name="license_device_id_title">معرّف الجهاز الثابت (Device ID)</string>
+    <string name="license_device_id_hint">انسخ هذا المعرّف وأرسله لإصدار كود التفعيل الموقّع الخاص بجهازك (يبقى ثابتاً عند التحديثات).</string>
+    <string name="license_copy_device_id">نسخ المعرّف</string>
+    <string name="license_share_device_id">مشاركة</string>
+    <string name="license_device_id_copied">تم نسخ معرّف الجهاز الثابت بنجاح.</string>
+    <string name="license_code_input_label">كود الترخيص الموقّع (MKLIC1...)</string>
+    <string name="license_paste_code">لصق الكود</string>
+    <string name="license_import_file">استيراد ملف</string>
+    <string name="license_activate_button">تفعيل الترخيص الآن</string>
+    <string name="license_update_button">تحديث وتفعيل الترخيص</string>
+    <string name="license_activated_success">تم التحقق من التوقيع وتفعيل الترخيص بنجاح.</string>
 </resources>

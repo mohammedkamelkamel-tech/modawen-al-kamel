@@ -17,8 +17,15 @@ android {
     minSdk = 24
     targetSdk = 36
     val envVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()
-    versionCode = envVersionCode ?: 2
-    versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1"
+    versionCode = envVersionCode ?: 3
+    versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2"
+    val envLicensePublicKey = System.getenv("LICENSE_PUBLIC_KEY_B64")
+      ?.replace("\r", "")
+      ?.replace("\n", "")
+      ?.replace("\"", "")
+      ?.trim()
+      .orEmpty()
+    buildConfigField("String", "LICENSE_PUBLIC_KEY_B64", "\"$envLicensePublicKey\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
