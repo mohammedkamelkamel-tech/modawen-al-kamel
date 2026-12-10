@@ -35,58 +35,300 @@ jobs:
 
       - name: Configure automatic monotonic versionCode and fixed signing keystore
         id: signing
+        shell: bash
         env:
-          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_B64_PRIMARY: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_B64_ALT1: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_B64_ALT2: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS_PRIMARY: ${{ secrets.STORE_PASSWORD }}
+          STORE_PASS_ALT1: ${{ secrets.KEYSTORE_PASSWORD }}
+          STORE_PASS_ALT2: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASS_PRIMARY: ${{ secrets.KEY_PASSWORD }}
+          KEY_PASS_ALT1: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEY_ALIAS_PRIMARY: ${{ secrets.KEY_ALIAS }}
+          KEY_ALIAS_ALT1: ${{ secrets.RELEASE_KEY_ALIAS }}
           DEBUG_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
+
           NEXT_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
           NEXT_VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
-          echo "APP_VERSION_CODE=${NEXT_VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "APP_VERSION_NAME=${NEXT_VERSION_NAME}" >> "$GITHUB_ENV"
+          printf 'APP_VERSION_CODE=%s\n' "${NEXT_VERSION_CODE}" >> "$GITHUB_ENV"
+          printf 'APP_VERSION_NAME=%s\n' "${NEXT_VERSION_NAME}" >> "$GITHUB_ENV"
 
-          if [ -n "${RELEASE_KEYSTORE_B64}" ] && [ -n "${RELEASE_STORE_PASSWORD}" ] && [ -n "${RELEASE_KEY_PASSWORD}" ]; then
-            printf '%s' "${RELEASE_KEYSTORE_B64}" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
+          RELEASE_KEYSTORE_B64="${KEYSTORE_B64_PRIMARY:-${KEYSTORE_B64_ALT1:-${KEYSTORE_B64_ALT2:-}}}"
+          RELEASE_STORE_PASSWORD="${STORE_PASS_PRIMARY:-${STORE_PASS_ALT1:-${STORE_PASS_ALT2:-}}}"
+          RAW_KEY_PASSWORD="${KEY_PASS_PRIMARY:-${KEY_PASS_ALT1:-}}"
+          RELEASE_KEY_ALIAS="${KEY_ALIAS_PRIMARY:-${KEY_ALIAS_ALT1:-}}"
+          RELEASE_STORE_PASSWORD="${RELEASE_STORE_PASSWORD//$'\r'/}"
+          RELEASE_STORE_PASSWORD="${RELEASE_STORE_PASSWORD//$'\n'/}"
+          RAW_KEY_PASSWORD="${RAW_KEY_PASSWORD//$'\r'/}"
+          RAW_KEY_PASSWORD="${RAW_KEY_PASSWORD//$'\n'/}"
+          RELEASE_KEY_ALIAS="${RELEASE_KEY_ALIAS//$'\r'/}"
+          RELEASE_KEY_ALIAS="${RELEASE_KEY_ALIAS//$'\n'/}"
+
+          echo "=== Fixed Signing Secrets Check (presence only, values never logged) ==="
+          echo "  KEYSTORE_BASE64       : $([ -n "${RELEASE_KEYSTORE_B64}" ] && echo 'set' || echo 'empty')"
+          echo "  STORE_PASSWORD        : $([ -n "${RELEASE_STORE_PASSWORD}" ] && echo 'set' || echo 'empty')"
+          echo "  KEY_PASSWORD          : $([ -n "${RAW_KEY_PASSWORD}" ] && echo 'set' || echo 'empty (defaults to STORE_PASSWORD)')"
+          echo "  KEY_ALIAS (optional)  : $([ -n "${RELEASE_KEY_ALIAS}" ] && echo 'set' || echo 'empty (auto-detect)')"
+          echo "  DEBUG_KEYSTORE_BASE64 : $([ -n "${DEBUG_KEYSTORE_B64_SECRET}" ] && echo 'set' || echo 'empty')"
+          echo "  debug.keystore.base64 : $([ -f "debug.keystore.base64" ] && echo 'present in repo' || echo 'not in repo')"
+
+          decode_b64_to_file() {
+            local source_mode="$1"
+            local source_ref="$2"
+            local out_path="$3"
+            python3 - "$source_mode" "$source_ref" "$out_path" <<'PY'
+          import base64
+          import os
+          import re
+          import sys
+
+          mode, ref, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          if mode == "env":
+              raw = os.environ.get(ref, "")
+          else:
+              with open(ref, "r", encoding="utf-8", errors="ignore") as fh:
+                  raw = fh.read()
+
+          def clean_b64(text: str) -> str:
+              lines = [
+                  ln for ln in text.splitlines()
+                  if not re.match(r"^\s*-----.*-----\s*$", ln)
+              ]
+              s = "\n".join(lines).strip().lstrip("\ufeff")
+              if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+                  s = s[1:-1].strip()
+              if "base64," in s[:128]:
+                  s = s.split("base64,", 1)[1]
+              s = re.sub(r"[\s\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+", "", s)
+              s = s.replace("-", "+").replace("_", "/")
+              pad = (-len(s)) % 4
+              if pad:
+                  s += "=" * pad
+              return s
+
+          def looks_like_keystore(blob: bytes) -> bool:
+              return (
+                  blob.startswith(b"\xfe\xed\xfe\xed")  # JKS
+                  or blob.startswith(b"\xce\xce\xce\xce")  # JCEKS
+                  or (len(blob) > 32 and blob[0] == 0x30)  # PKCS12 DER
+              )
+
+          cleaned = clean_b64(raw)
+          if not cleaned:
+              sys.stderr.write("Base64 input is empty after stripping whitespace.\n")
+              sys.exit(1)
+
+          try:
+              data = base64.b64decode(cleaned, validate=True)
+          except Exception as exc:
+              sys.stderr.write(f"Invalid Base64 content: {exc}\n")
+              sys.exit(1)
+
+          if not data:
+              sys.stderr.write("Decoded Base64 output is 0 bytes.\n")
+              sys.exit(1)
+
+          # Recover gracefully if the keystore was accidentally base64-encoded twice
+          if not looks_like_keystore(data):
+              try:
+                  nested_text = data.decode("ascii")
+                  nested_cleaned = clean_b64(nested_text)
+                  nested_data = base64.b64decode(nested_cleaned, validate=True)
+                  if looks_like_keystore(nested_data):
+                      data = nested_data
+                      sys.stderr.write("Notice: Detected double-encoded Base64 keystore; unwrapped automatically.\n")
+              except Exception:
+                  pass
+
+          with open(out_path, "wb") as out_fh:
+              out_fh.write(data)
+          PY
+          }
+
+          extract_first_private_alias() {
+            python3 -c '
+          import re, sys
+          text = sys.stdin.read()
+          current_alias = None
+          first_any = None
+          for raw_line in text.splitlines():
+              line = raw_line.strip()
+              m_alias = re.match(r"^Alias name:\s*(.+)$", line, re.IGNORECASE)
+              if m_alias:
+                  current_alias = m_alias.group(1).strip()
+                  if first_any is None and current_alias:
+                      first_any = current_alias
+                  continue
+              m_type = re.match(r"^Entry type:\s*(.+)$", line, re.IGNORECASE)
+              if m_type and current_alias and "privatekey" in m_type.group(1).lower():
+                  print(current_alias)
+                  sys.exit(0)
+          if first_any:
+              print(first_any)
+          '
+          }
+
+          extract_sha1() {
+            python3 -c '
+          import re, sys
+          text = sys.stdin.read()
+          m = re.search(r"\bSHA-?1:\s*([0-9A-Fa-f:]+)", text)
+          if m:
+              print(m.group(1).strip())
+          '
+          }
+
+          SIGNING_READY="false"
+
+          if [ -n "${RELEASE_KEYSTORE_B64}" ]; then
+            if [ -z "${RELEASE_STORE_PASSWORD}" ]; then
+              echo "::error::Secret KEYSTORE_BASE64 is set, but STORE_PASSWORD is missing. Add STORE_PASSWORD (and KEY_PASSWORD if different) under Settings -> Secrets and variables -> Actions -> Repository secrets."
+              exit 1
+            fi
+
+            export RELEASE_KEYSTORE_B64
+            if ! decode_b64_to_file "env" "RELEASE_KEYSTORE_B64" "my-upload-key.jks"; then
+              echo "::error::Failed to decode KEYSTORE_BASE64. Ensure the secret contains the Base64 encoding of your .jks/.keystore file."
+              exit 1
+            fi
+
+            EFFECTIVE_KEY_PASSWORD="${RAW_KEY_PASSWORD:-${RELEASE_STORE_PASSWORD}}"
+
+            if ! KEYTOOL_VERBOSE=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" 2>&1); then
+              echo "::error::Could not open KEYSTORE_BASE64 using STORE_PASSWORD. Verify that KEYSTORE_BASE64 is a valid JKS/PKCS12 keystore and STORE_PASSWORD matches it."
+              echo "${KEYTOOL_VERBOSE}" | grep -i "keytool error" || true
+              exit 1
+            fi
+
             if ! keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload >/dev/null 2>&1; then
-              DETECTED_ALIAS=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" | awk -F': ' '/Alias name:/ && !found {print $2; found=1}')
-              if [ -n "${DETECTED_ALIAS}" ]; then
-                echo "Aligning keystore alias '${DETECTED_ALIAS}' -> 'upload' in temporary CI copy (same key & SHA-1)..."
-                keytool -changealias \
+              if [ -n "${RELEASE_KEY_ALIAS}" ]; then
+                if ! keytool -list -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias "${RELEASE_KEY_ALIAS}" >/dev/null 2>&1; then
+                  echo "::error::KEY_ALIAS secret was provided, but no matching alias was found inside KEYSTORE_BASE64."
+                  exit 1
+                fi
+                SOURCE_ALIAS="${RELEASE_KEY_ALIAS}"
+              else
+                SOURCE_ALIAS=$(printf '%s\n' "${KEYTOOL_VERBOSE}" | extract_first_private_alias)
+              fi
+
+              if [ -z "${SOURCE_ALIAS}" ]; then
+                echo "::error::No PrivateKeyEntry alias found inside KEYSTORE_BASE64."
+                exit 1
+              fi
+
+              echo "Aligning keystore alias '${SOURCE_ALIAS}' -> 'upload' in temporary CI copy (keeps identical private key & SHA-1)..."
+              if ! keytool -changealias \
+                -keystore my-upload-key.jks \
+                -storepass "${RELEASE_STORE_PASSWORD}" \
+                -alias "${SOURCE_ALIAS}" \
+                -keypass "${EFFECTIVE_KEY_PASSWORD}" \
+                -destalias upload >/dev/null 2>&1; then
+                if [ "${EFFECTIVE_KEY_PASSWORD}" != "${RELEASE_STORE_PASSWORD}" ] && keytool -changealias \
                   -keystore my-upload-key.jks \
                   -storepass "${RELEASE_STORE_PASSWORD}" \
-                  -alias "${DETECTED_ALIAS}" \
-                  -keypass "${RELEASE_KEY_PASSWORD}" \
-                  -destalias upload
+                  -alias "${SOURCE_ALIAS}" \
+                  -keypass "${RELEASE_STORE_PASSWORD}" \
+                  -destalias upload >/dev/null 2>&1; then
+                  echo "Notice: Keystore alias alignment succeeded using STORE_PASSWORD as key password (PKCS12 behavior)."
+                  EFFECTIVE_KEY_PASSWORD="${RELEASE_STORE_PASSWORD}"
+                else
+                  echo "::error::Failed to align keystore alias '${SOURCE_ALIAS}' to 'upload'. Verify KEY_PASSWORD (and KEY_ALIAS if used) matches the private key."
+                  exit 1
+                fi
               fi
             fi
-            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=${RELEASE_STORE_PASSWORD}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${RELEASE_KEY_PASSWORD}" >> "$GITHUB_ENV"
-            SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+
+            # Non-destructive check that EFFECTIVE_KEY_PASSWORD actually unlocks private key 'upload' before Gradle runs
+            VERIFY_TMP=$(mktemp /tmp/verify-key-XXXXXX.p12)
+            rm -f "${VERIFY_TMP}"
+            if ! keytool -importkeystore \
+              -srckeystore my-upload-key.jks \
+              -srcstorepass "${RELEASE_STORE_PASSWORD}" \
+              -srcalias upload \
+              -srckeypass "${EFFECTIVE_KEY_PASSWORD}" \
+              -destkeystore "${VERIFY_TMP}" \
+              -deststoretype PKCS12 \
+              -deststorepass "ci-verify-temp-pass" \
+              -noprompt >/dev/null 2>&1; then
+              rm -f "${VERIFY_TMP}"
+              if [ "${EFFECTIVE_KEY_PASSWORD}" != "${RELEASE_STORE_PASSWORD}" ] && keytool -importkeystore \
+                -srckeystore my-upload-key.jks \
+                -srcstorepass "${RELEASE_STORE_PASSWORD}" \
+                -srcalias upload \
+                -srckeypass "${RELEASE_STORE_PASSWORD}" \
+                -destkeystore "${VERIFY_TMP}" \
+                -deststoretype PKCS12 \
+                -deststorepass "ci-verify-temp-pass" \
+                -noprompt >/dev/null 2>&1; then
+                rm -f "${VERIFY_TMP}"
+                echo "Notice: Private key 'upload' unlocked using STORE_PASSWORD (matching PKCS12 key password)."
+                EFFECTIVE_KEY_PASSWORD="${RELEASE_STORE_PASSWORD}"
+              else
+                echo "::error::KEY_PASSWORD does not unlock the private key for alias 'upload' in KEYSTORE_BASE64. Update KEY_PASSWORD in Repository secrets."
+                exit 1
+              fi
+            else
+              rm -f "${VERIFY_TMP}"
+            fi
+
+            SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload | extract_sha1)
+            printf 'KEYSTORE_PATH=%s/my-upload-key.jks\n' "${GITHUB_WORKSPACE}" >> "$GITHUB_ENV"
+            printf 'STORE_PASSWORD=%s\n' "${RELEASE_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            printf 'KEY_PASSWORD=%s\n' "${EFFECTIVE_KEY_PASSWORD}" >> "$GITHUB_ENV"
             echo "build_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
             echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
             echo "build_label=Release (Permanent GitHub Secret Keystore)" >> "$GITHUB_OUTPUT"
             echo "signing_mode=permanent_secret" >> "$GITHUB_OUTPUT"
             echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
-          elif [ -n "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
-            printf '%s' "${DEBUG_KEYSTORE_B64_SECRET}" | tr -d '\r\n ' | base64 --decode > debug.keystore
-            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            SIGNING_READY="true"
+
+          elif [ -n "${RELEASE_STORE_PASSWORD}" ] || [ -n "${RAW_KEY_PASSWORD}" ]; then
+            if [ -z "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
+              echo "::error::STORE_PASSWORD/KEY_PASSWORD is set, but KEYSTORE_BASE64 is missing! Add KEYSTORE_BASE64 under Settings -> Secrets and variables -> Actions -> Repository secrets."
+              exit 1
+            fi
+          fi
+
+          if [ "${SIGNING_READY}" != "true" ] && [ -n "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
+            export DEBUG_KEYSTORE_B64_SECRET
+            if ! decode_b64_to_file "env" "DEBUG_KEYSTORE_B64_SECRET" "debug.keystore"; then
+              echo "::error::Failed to decode DEBUG_KEYSTORE_BASE64 secret. Ensure it contains valid Base64 of debug.keystore."
+              exit 1
+            fi
+            if ! KEYTOOL_DEBUG=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1); then
+              echo "::error::DEBUG_KEYSTORE_BASE64 is not a valid Android debug keystore (expected alias 'androiddebugkey' with password 'android')."
+              exit 1
+            fi
+            SHA1=$(printf '%s\n' "${KEYTOOL_DEBUG}" | extract_sha1)
             echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
             echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
             echo "build_label=Debug (Permanent DEBUG_KEYSTORE_BASE64 Secret)" >> "$GITHUB_OUTPUT"
             echo "signing_mode=permanent_secret" >> "$GITHUB_OUTPUT"
             echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
-          elif [ -f "debug.keystore.base64" ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
-            echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
-            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "build_label=Debug (Fixed Project Keystore)" >> "$GITHUB_OUTPUT"
-            echo "signing_mode=permanent_repo" >> "$GITHUB_OUTPUT"
-            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
-          else
+            SIGNING_READY="true"
+          fi
+
+          if [ "${SIGNING_READY}" != "true" ] && [ -f "debug.keystore.base64" ]; then
+            if decode_b64_to_file "file" "debug.keystore.base64" "debug.keystore" \
+              && KEYTOOL_REPO=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1); then
+              SHA1=$(printf '%s\n' "${KEYTOOL_REPO}" | extract_sha1)
+              echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+              echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+              echo "build_label=Debug (Fixed Project Keystore)" >> "$GITHUB_OUTPUT"
+              echo "signing_mode=permanent_repo" >> "$GITHUB_OUTPUT"
+              echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
+              SIGNING_READY="true"
+            else
+              echo "::warning::Repository file debug.keystore.base64 could not be decoded or validated; falling back to cached CI keystore."
+              rm -f debug.keystore
+            fi
+          fi
+
+          if [ "${SIGNING_READY}" != "true" ]; then
+            echo "::notice::No Repository signing secrets detected (if you added KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD, verify they are under Repository secrets, not Environment secrets)."
             mkdir -p .ci-keystore
             if [ ! -f ".ci-keystore/debug.keystore" ]; then
               keytool -genkeypair -v \
@@ -100,19 +342,21 @@ jobs:
                 -dname "CN=Modawen Al-Kamel,O=Modawen,C=YE"
             fi
             cp .ci-keystore/debug.keystore debug.keystore
-            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/ && !found {print $2; found=1}')
+            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | extract_sha1)
             echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
             echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
-            echo "build_label=Debug (Cached CI Keystore — add GitHub Secret for permanent pinning)" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug (Cached CI Keystore — add Repository Secrets for permanent pinning)" >> "$GITHUB_OUTPUT"
             echo "signing_mode=cached_fallback" >> "$GITHUB_OUTPUT"
             echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build signed APK
+        shell: bash
         run: gradle --no-daemon ${{ steps.signing.outputs.build_task }} --stacktrace
 
       - name: Verify APK signature and size
         id: verify
+        shell: bash
         run: |
           set -euo pipefail
           APK="${{ steps.signing.outputs.apk_path }}"
@@ -128,13 +372,21 @@ jobs:
             echo "- **بصمة SHA-1:** \`${{ steps.signing.outputs.sha1 }}\`"
             if [ "${{ steps.signing.outputs.signing_mode }}" = "cached_fallback" ]; then
               echo ""
-              echo "> لتثبيت المفتاح بشكل دائم للأبد (حتى بعد انتهاء الكاش المؤقت بعد 7 أيام)، أضف في **Settings → Secrets and variables → Actions**:"
-              echo "> - للتوقيع الموحّد مع المشروع: أضف \`DEBUG_KEYSTORE_BASE64\` (محتوى ملف \`debug.keystore.base64\`)."
-              echo "> - أو لتوقيع Release دائم بمفتاحك الخاص (\`alias=upload\`): أضف \`KEYSTORE_BASE64\` و \`STORE_PASSWORD\` و \`KEY_PASSWORD\`."
+              echo "> لتثبيت المفتاح بشكل دائم للأبد، أضف الأسرار تحت **Settings → Secrets and variables → Actions → Repository secrets**:"
+              echo "> - للتوقيع الدائم (Release): \`KEYSTORE_BASE64\` و \`STORE_PASSWORD\` و \`KEY_PASSWORD\` (واختيارياً \`KEY_ALIAS\`)."
+              echo "> - أو للتوقيع الموحّد مع المشروع (Debug): \`DEBUG_KEYSTORE_BASE64\`."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: modawen-al-kamel-apk-${{ env.APP_VERSION_NAME }}
+          path: ${{ steps.signing.outputs.apk_path }}
+          retention-days: 30
+
       - name: Publish signed APK to GitHub Releases
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
