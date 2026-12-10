@@ -361,8 +361,6 @@ jobs:
 
       - name: Build both Debug and signed Release APKs
         shell: bash
-        env:
-          LICENSE_PUBLIC_KEY_B64: ${{ secrets.LICENSE_PUBLIC_KEY_B64 }}
         run: |
           set -euo pipefail
           gradle --no-daemon :app:assembleDebug :app:assembleRelease --stacktrace
