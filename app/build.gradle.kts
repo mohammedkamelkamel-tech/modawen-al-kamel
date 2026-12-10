@@ -24,6 +24,12 @@ android {
 
   androidResources {
     localeFilters += listOf("ar", "en")
+    // Exclude unused East-Asian (CJK) PDFBox CMaps (~3.2 MB raw) while keeping Arabic/Latin/Unicode assets intact
+    ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~" +
+      ":!UniCNS-*:!UniGB-*:!UniJIS-*:!UniKS-*" +
+      ":!Adobe-CNS1-*:!Adobe-GB1-*:!Adobe-Japan*:!Adobe-Korea1-*" +
+      ":!GBK*:!GB-*:!GBpc-*:!KSC*:!CNS-*:!HKscs-*" +
+      ":!Add-RKSJ-*:!Ext-RKSJ-*:!83pv-*:!90ms*:!90pv*:!B5pc-*:!ETen*:!EUC-*"
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -84,7 +90,11 @@ android {
         "/META-INF/DEPENDENCIES",
         "/META-INF/INDEX.LIST",
         "/META-INF/versions/9/previous-compilation-data.bin",
+        "/META-INF/proguard/**",
+        "/META-INF/maven/**",
         "/DebugProbesKt.bin",
+        "/org/bouncycastle/pqc/**",
+        "/org/bouncycastle/x509/CertPathReviewerMessages*.properties",
       )
     }
   }
@@ -173,7 +183,7 @@ dependencies {
   androidTestImplementation(libs.androidx.espresso.core)
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.runner)
-  debugImplementation(libs.androidx.compose.ui.test.manifest)
+  // debugImplementation(libs.androidx.compose.ui.test.manifest)
   // debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
