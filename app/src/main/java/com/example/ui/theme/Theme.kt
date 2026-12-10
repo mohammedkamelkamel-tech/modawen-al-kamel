@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.LayoutDirection
 @Immutable
 data class ModawenExtendedColors(
   val isDark: Boolean,
+  val topBarStart: Color,
+  val topBarEnd: Color,
   val accentBlue: Color,
   val blueContainer: Color,
   val onBlueContainer: Color,
@@ -35,6 +37,9 @@ data class ModawenExtendedColors(
   val bottomBarDockBg: Color,
   val footerBorder: Color,
   val cardBorder: Color,
+  val chipContainer: Color,
+  val chipBorder: Color,
+  val neutralBadgeBg: Color,
   val callButtonBg: Color,
   val driveBannerBg: Color,
   val driveBannerTitle: Color,
@@ -43,6 +48,8 @@ data class ModawenExtendedColors(
 
 private val LightExtendedColors = ModawenExtendedColors(
   isDark = false,
+  topBarStart = LightTopBarStart,
+  topBarEnd = LightTopBarEnd,
   accentBlue = ModawenBlue,
   blueContainer = ModawenBlueContainer,
   onBlueContainer = ModawenOnBlueContainer,
@@ -58,6 +65,9 @@ private val LightExtendedColors = ModawenExtendedColors(
   bottomBarDockBg = LightBottomBarDock,
   footerBorder = LightFooterBorder,
   cardBorder = OutlineSubtle,
+  chipContainer = ModawenCard,
+  chipBorder = OutlineStrong,
+  neutralBadgeBg = ModawenSurfaceLow,
   callButtonBg = Color.White,
   driveBannerBg = Color(0xFFD2F8CE),
   driveBannerTitle = Color(0xFF102A12),
@@ -66,6 +76,8 @@ private val LightExtendedColors = ModawenExtendedColors(
 
 private val DarkExtendedColors = ModawenExtendedColors(
   isDark = true,
+  topBarStart = DarkTopBarStart,
+  topBarEnd = DarkTopBarEnd,
   accentBlue = ModawenBlueLight,
   blueContainer = DarkBlueContainer,
   onBlueContainer = DarkOnBlueContainer,
@@ -81,6 +93,9 @@ private val DarkExtendedColors = ModawenExtendedColors(
   bottomBarDockBg = DarkBottomBarDock,
   footerBorder = DarkFooterBorder,
   cardBorder = DarkOutlineSubtle,
+  chipContainer = DarkSurfaceElevated,
+  chipBorder = DarkOutline,
+  neutralBadgeBg = DarkSurfaceVariant,
   callButtonBg = DarkSurfaceElevated,
   driveBannerBg = Color(0xFF173A26),
   driveBannerTitle = Color(0xFFE6F8EB),
@@ -137,11 +152,17 @@ private val LightColorScheme = lightColorScheme(
   onTertiaryContainer = DebitRed,
   background = ModawenSurface,
   surface = ModawenCard,
-  surfaceVariant = ModawenFooterSurface,
+  surfaceVariant = ModawenSurfaceLow,
+  surfaceContainerLowest = ModawenCard,
+  surfaceContainerLow = ModawenSurfaceElevated,
+  surfaceContainer = ModawenCard,
+  surfaceContainerHigh = ModawenSurfaceLow,
+  surfaceContainerHighest = LightBottomBarDock,
   onBackground = NeutralText,
   onSurface = NeutralText,
   onSurfaceVariant = SecondaryText,
-  outline = OutlineSubtle,
+  outline = OutlineStrong,
+  outlineVariant = OutlineSubtle,
 )
 
 @Composable

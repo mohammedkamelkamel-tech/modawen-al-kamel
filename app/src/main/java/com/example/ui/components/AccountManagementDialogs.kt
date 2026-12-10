@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -173,10 +174,12 @@ fun AccountOptionsDialog(
     else -> "متزن (0 ${account.currencyName})"
   }
 
+  val dialogColors = MaterialTheme.modawenColors
   Dialog(onDismissRequest = onDismiss) {
     Surface(
       shape = RoundedCornerShape(22.dp),
       color = MaterialTheme.colorScheme.surface,
+      border = BorderStroke(1.dp, dialogColors.cardBorder),
       tonalElevation = 6.dp,
       modifier = Modifier
         .fillMaxWidth()
@@ -186,7 +189,11 @@ fun AccountOptionsDialog(
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .background(ModawenBlue)
+            .background(
+              Brush.horizontalGradient(
+                colors = listOf(dialogColors.topBarStart, dialogColors.topBarEnd),
+              )
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,

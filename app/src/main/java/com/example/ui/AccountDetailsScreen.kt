@@ -64,6 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -75,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -187,6 +190,16 @@ fun AccountDetailsScreen(
     containerColor = MaterialTheme.colorScheme.background,
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     topBar = {
+      val topColors = MaterialTheme.modawenColors
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(
+            Brush.horizontalGradient(
+              colors = listOf(topColors.topBarStart, topColors.topBarEnd),
+            )
+          ),
+      ) {
       TopAppBar(
         navigationIcon = {
           IconButton(
@@ -209,7 +222,7 @@ fun AccountDetailsScreen(
           )
         },
         colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = ModawenBlue,
+          containerColor = Color.Transparent,
           titleContentColor = Color.White,
           navigationIconContentColor = Color.White,
           actionIconContentColor = Color.White,
@@ -350,6 +363,7 @@ fun AccountDetailsScreen(
           }
         },
       )
+      }
     },
     bottomBar = {
       if (successData != null) {
@@ -960,12 +974,35 @@ private fun AccountDetailsBody(
     }
 
     AnimatedVisibility(visible = isSearchVisible) {
+      val searchColors = MaterialTheme.modawenColors
       OutlinedTextField(
         value = data.searchQuery,
         onValueChange = onSearchQueryChange,
         placeholder = { Text("ابحث في التفاصيل أو المبلغ…") },
         singleLine = true,
-        leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+          focusedContainerColor = MaterialTheme.colorScheme.surface,
+          unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+          focusedBorderColor = searchColors.accentBlue,
+          unfocusedBorderColor = searchColors.cardBorder,
+        ),
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = null,
+            tint = searchColors.accentBlue,
+          )
+        },
+        trailingIcon = if (data.searchQuery.isNotEmpty()) {
+          {
+            IconButton(onClick = { onSearchQueryChange("") }) {
+              Icon(imageVector = Icons.Default.Close, contentDescription = "مسح البحث")
+            }
+          }
+        } else {
+          null
+        },
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1033,7 +1070,7 @@ private fun AccountDetailsBody(
     } else {
       LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
           .weight(1f)
@@ -1352,6 +1389,16 @@ private fun AccountDetailsBottomBar(
   onAddTransactionClick: () -> Unit,
 ) {
   val colors = MaterialTheme.modawenColors
+  val netContainerBg = when {
+    summary.netBalance > 0.0 -> colors.creditContainer
+    summary.netBalance < 0.0 -> colors.debitContainer
+    else -> colors.neutralBadgeBg
+  }
+  val netTextColor = when {
+    summary.netBalance > 0.0 -> colors.creditText
+    summary.netBalance < 0.0 -> colors.debitText
+    else -> MaterialTheme.colorScheme.onSurface
+  }
   Surface(
     color = colors.bottomBarDockBg,
     shadowElevation = 10.dp,
@@ -1368,15 +1415,15 @@ private fun AccountDetailsBottomBar(
         modifier = Modifier
           .fillMaxWidth()
           .navigationBarsPadding()
-          .padding(horizontal = 10.dp, vertical = 8.dp),
+          .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Surface(
-          shape = RoundedCornerShape(14.dp),
+          shape = RoundedCornerShape(16.dp),
           color = colors.footerSurface,
           border = BorderStroke(1.25.dp, colors.footerBorder),
-          tonalElevation = if (colors.isDark) 0.dp else 2.dp,
+          tonalElevation = if (colors.isDark) 0.dp else 1.5.dp,
           modifier = Modifier
             .weight(1f)
             .testTag("details_bottom_summary"),
@@ -1384,31 +1431,60 @@ private fun AccountDetailsBottomBar(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
+              .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
           ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                text = "$debitLabel: ${formatMoney(summary.totalDebit)}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.debitText,
+              Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$debitLabel: ",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                  color = colors.debitText.copy(alpha = 0.9f),
+                )
+                Text(
+                  text = formatMoney(summary.totalDebit),
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = colors.debitText,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              VerticalDivider(
+                modifier = Modifier.height(18.dp),
+                thickness = 1.dp,
+                color = colors.footerBorder.copy(alpha = 0.7f),
               )
-              Text(
-                text = "$creditLabel: ${formatMoney(summary.totalCredit)}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.creditText,
-              )
+              Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$creditLabel: ",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                  color = colors.creditText.copy(alpha = 0.9f),
+                )
+                Text(
+                  text = formatMoney(summary.totalCredit),
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = colors.creditText,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
-            HorizontalDivider(
-              modifier = Modifier.padding(vertical = 4.dp),
-              thickness = 0.75.dp,
-              color = colors.footerBorder.copy(alpha = 0.65f),
-            )
             val netText = when {
               summary.netBalance > 0.0 -> stringResource(
                 R.string.net_balance_credit,
@@ -1422,23 +1498,29 @@ private fun AccountDetailsBottomBar(
               )
               else -> stringResource(R.string.net_balance_zero, summary.currencyName)
             }
-            Text(
-              text = netText,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = when {
-                summary.netBalance > 0.0 -> colors.creditText
-                summary.netBalance < 0.0 -> colors.debitText
-                else -> MaterialTheme.colorScheme.onSurface
-              },
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(netContainerBg)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = netText,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = netTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
 
         FloatingActionButton(
           onClick = onAddTransactionClick,
+          shape = RoundedCornerShape(16.dp),
           containerColor = ModawenBlue,
           contentColor = Color.White,
           modifier = Modifier.testTag("details_add_tx_fab"),

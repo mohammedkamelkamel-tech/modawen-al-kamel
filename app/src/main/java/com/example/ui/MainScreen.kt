@@ -8,14 +8,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileOpen
@@ -41,6 +45,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -59,6 +64,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -81,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -500,117 +507,137 @@ private fun AccountsDashboardScaffold(
     containerColor = MaterialTheme.colorScheme.background,
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     topBar = {
-      TopAppBar(
-        navigationIcon = {
-          IconButton(
-            onClick = onOpenDrawer,
-            modifier = Modifier.testTag("open_drawer_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Menu,
-              contentDescription = stringResource(R.string.open_drawer_desc),
+      val topColors = MaterialTheme.modawenColors
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(
+            Brush.horizontalGradient(
+              colors = listOf(topColors.topBarStart, topColors.topBarEnd),
             )
-          }
-        },
-        title = {
-          Text(
-            text = selectedCategoryName,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-          containerColor = ModawenBlue,
-          titleContentColor = Color.White,
-          navigationIconContentColor = Color.White,
-          actionIconContentColor = Color.White,
-        ),
-        actions = {
-          IconButton(
-            onClick = onOpenSearch,
-            modifier = Modifier.testTag("toggle_search_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.Search,
-              contentDescription = stringResource(R.string.search_screen_title),
-            )
-          }
-
-          IconButton(
-            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-            modifier = Modifier.testTag("import_pdf_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.FileOpen,
-              contentDescription = stringResource(R.string.import_pdf_desc),
-            )
-          }
-
-          IconButton(
-            onClick = { showReportsDialog = true },
-            modifier = Modifier.testTag("quick_export_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.PictureAsPdf,
-              contentDescription = stringResource(R.string.export_reports_desc),
-            )
-          }
-
-          Box {
+          ),
+      ) {
+        TopAppBar(
+          navigationIcon = {
             IconButton(
-              onClick = { showOverflowMenu = true },
-              modifier = Modifier.testTag("overflow_menu_button"),
+              onClick = onOpenDrawer,
+              modifier = Modifier.testTag("open_drawer_button"),
             ) {
               Icon(
-                imageVector = Icons.Default.MoreVert,
-                contentDescription = stringResource(R.string.more_options_desc),
+                imageVector = Icons.Default.Menu,
+                contentDescription = stringResource(R.string.open_drawer_desc),
               )
             }
-            DropdownMenu(
-              expanded = showOverflowMenu,
-              onDismissRequest = { showOverflowMenu = false },
-            ) {
-              DropdownMenuItem(
-                text = { Text(stringResource(R.string.import_pdf_menu_label), fontWeight = FontWeight.SemiBold) },
-                onClick = {
-                  showOverflowMenu = false
-                  pdfPickerLauncher.launch(arrayOf("application/pdf"))
-                },
+          },
+          title = {
+            Column {
+              Text(
+                text = selectedCategoryName,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
-              AccountSortOrder.entries.forEach { order ->
+              Text(
+                text = "${data.accounts.size} حساب • $selectedCurrencyName",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          },
+          colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent,
+            titleContentColor = Color.White,
+            navigationIconContentColor = Color.White,
+            actionIconContentColor = Color.White,
+          ),
+          actions = {
+            IconButton(
+              onClick = onOpenSearch,
+              modifier = Modifier.testTag("toggle_search_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = stringResource(R.string.search_screen_title),
+              )
+            }
+
+            IconButton(
+              onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+              modifier = Modifier.testTag("import_pdf_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.FileOpen,
+                contentDescription = stringResource(R.string.import_pdf_desc),
+              )
+            }
+
+            IconButton(
+              onClick = { showReportsDialog = true },
+              modifier = Modifier.testTag("quick_export_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.PictureAsPdf,
+                contentDescription = stringResource(R.string.export_reports_desc),
+              )
+            }
+
+            Box {
+              IconButton(
+                onClick = { showOverflowMenu = true },
+                modifier = Modifier.testTag("overflow_menu_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.MoreVert,
+                  contentDescription = stringResource(R.string.more_options_desc),
+                )
+              }
+              DropdownMenu(
+                expanded = showOverflowMenu,
+                onDismissRequest = { showOverflowMenu = false },
+              ) {
                 DropdownMenuItem(
-                  text = {
-                    Text(
-                      text = if (data.sortOrder == order) "✓ ${order.labelAr}" else order.labelAr,
-                      fontWeight = if (data.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
-                    )
-                  },
+                  text = { Text(stringResource(R.string.import_pdf_menu_label), fontWeight = FontWeight.SemiBold) },
                   onClick = {
-                    viewModel.setSortOrder(order)
                     showOverflowMenu = false
+                    pdfPickerLauncher.launch(arrayOf("application/pdf"))
+                  },
+                )
+                AccountSortOrder.entries.forEach { order ->
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = if (data.sortOrder == order) "✓ ${order.labelAr}" else order.labelAr,
+                        fontWeight = if (data.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
+                      )
+                    },
+                    onClick = {
+                      viewModel.setSortOrder(order)
+                      showOverflowMenu = false
+                    },
+                  )
+                }
+                DropdownMenuItem(
+                  text = { Text("إدارة التصنيفات") },
+                  onClick = {
+                    showOverflowMenu = false
+                    viewModel.navigateTo(DrawerDestination.CATEGORIES)
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("إدارة العملات") },
+                  onClick = {
+                    showOverflowMenu = false
+                    viewModel.navigateTo(DrawerDestination.CURRENCIES)
                   },
                 )
               }
-              DropdownMenuItem(
-                text = { Text("إدارة التصنيفات") },
-                onClick = {
-                  showOverflowMenu = false
-                  viewModel.navigateTo(DrawerDestination.CATEGORIES)
-                },
-              )
-              DropdownMenuItem(
-                text = { Text("إدارة العملات") },
-                onClick = {
-                  showOverflowMenu = false
-                  viewModel.navigateTo(DrawerDestination.CURRENCIES)
-                },
-              )
             }
-          }
-        },
-      )
+          },
+        )
+      }
     },
     bottomBar = {
       BottomSummaryAndFabBar(
@@ -628,154 +655,198 @@ private fun AccountsDashboardScaffold(
         .padding(innerPadding),
       contentAlignment = Alignment.TopCenter,
     ) {
+      val colors = MaterialTheme.modawenColors
       Column(
         modifier = Modifier
           .fillMaxSize()
           .widthIn(max = 600.dp),
       ) {
-        // شريط التصنيفات وعدد الحسابات
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+        // لوحة شرائط التصنيفات والعملات العلوية المنظمة
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          tonalElevation = if (colors.isDark) 1.dp else 0.dp,
+          modifier = Modifier.fillMaxWidth(),
         ) {
-          Text(
-            text = "التصنيفات والعملات",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.modawenColors.cardBorder),
-            tonalElevation = 1.dp,
-          ) {
+          Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
               verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = "(${data.accounts.size})",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.modawenColors.accentBlue,
+                text = "التصنيفات والعملات",
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
-              Spacer(modifier = Modifier.width(6.dp))
-              Icon(
-                imageVector = Icons.Default.Group,
-                contentDescription = null,
-                tint = MaterialTheme.modawenColors.accentBlue,
-                modifier = Modifier.size(20.dp),
-              )
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.blueContainer,
+                border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.35f)),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Group,
+                    contentDescription = null,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "${data.accounts.size} حساب",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onBlueContainer,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
             }
+
+            // شريط اختيار التصنيف
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 3.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.testTag("categories_row"),
+            ) {
+              item {
+                val selectedAll = data.selectedCategoryId == null
+                FilterChip(
+                  selected = selectedAll,
+                  onClick = { viewModel.selectCategory(null) },
+                  shape = RoundedCornerShape(12.dp),
+                  label = {
+                    Text(
+                      text = stringResource(R.string.all_categories),
+                      fontWeight = if (selectedAll) FontWeight.Bold else FontWeight.Medium,
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = colors.chipContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = ModawenBlue,
+                    selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selectedAll,
+                    borderColor = colors.chipBorder.copy(alpha = 0.75f),
+                    selectedBorderColor = ModawenBlue,
+                    borderWidth = 1.dp,
+                    selectedBorderWidth = 1.dp,
+                  ),
+                  modifier = Modifier.testTag("category_chip_all"),
+                )
+              }
+              items(
+                items = data.categories.filter { it.category.isEnabled },
+                key = { it.category.id },
+              ) { item ->
+                val isSelected = data.selectedCategoryId == item.category.id
+                FilterChip(
+                  selected = isSelected,
+                  onClick = { viewModel.selectCategory(item.category.id) },
+                  shape = RoundedCornerShape(12.dp),
+                  label = {
+                    Text(
+                      text = "${item.category.name} (${item.accountCount})",
+                      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = colors.chipContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = ModawenBlue,
+                    selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = colors.chipBorder.copy(alpha = 0.75f),
+                    selectedBorderColor = ModawenBlue,
+                    borderWidth = 1.dp,
+                    selectedBorderWidth = 1.dp,
+                  ),
+                  modifier = Modifier.testTag("category_chip_${item.category.id}"),
+                )
+              }
+            }
+
+            // شريط الانتقال السريع للعملات
+            LazyRow(
+              contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 8.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.testTag("currencies_row"),
+            ) {
+              item {
+                val selectedAllCur = data.selectedCurrencyId == null
+                FilterChip(
+                  selected = selectedAllCur,
+                  onClick = { viewModel.selectCurrency(null) },
+                  shape = RoundedCornerShape(12.dp),
+                  label = {
+                    Text(
+                      text = stringResource(R.string.all_currencies),
+                      fontWeight = if (selectedAllCur) FontWeight.Bold else FontWeight.Medium,
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = colors.chipContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = colors.topBarEnd,
+                    selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selectedAllCur,
+                    borderColor = colors.chipBorder.copy(alpha = 0.75f),
+                    selectedBorderColor = colors.topBarEnd,
+                    borderWidth = 1.dp,
+                    selectedBorderWidth = 1.dp,
+                  ),
+                )
+              }
+              items(items = data.currencies, key = { it.currency.id }) { item ->
+                val isCurSelected = data.selectedCurrencyId == item.currency.id
+                FilterChip(
+                  selected = isCurSelected,
+                  onClick = { viewModel.selectCurrency(item.currency.id) },
+                  shape = RoundedCornerShape(12.dp),
+                  label = {
+                    Text(
+                      text = item.currency.name,
+                      fontWeight = if (isCurSelected) FontWeight.Bold else FontWeight.Medium,
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    containerColor = colors.chipContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = colors.topBarEnd,
+                    selectedLabelColor = Color.White,
+                  ),
+                  border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isCurSelected,
+                    borderColor = colors.chipBorder.copy(alpha = 0.75f),
+                    selectedBorderColor = colors.topBarEnd,
+                    borderWidth = 1.dp,
+                    selectedBorderWidth = 1.dp,
+                  ),
+                  modifier = Modifier.testTag("currency_chip_${item.currency.id}"),
+                )
+              }
+            }
+
+            HorizontalDivider(
+              thickness = 1.dp,
+              color = colors.cardBorder.copy(alpha = 0.8f),
+            )
           }
         }
-
-        // شريط اختيار التصنيف
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.testTag("categories_row"),
-        ) {
-          item {
-            val selectedAll = data.selectedCategoryId == null
-            FilterChip(
-              selected = selectedAll,
-              onClick = { viewModel.selectCategory(null) },
-              label = { Text(stringResource(R.string.all_categories)) },
-              colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedContainerColor = ModawenBlue,
-                selectedLabelColor = Color.White,
-              ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = selectedAll,
-                borderColor = MaterialTheme.modawenColors.cardBorder,
-                selectedBorderColor = ModawenBlue,
-              ),
-              modifier = Modifier.testTag("category_chip_all"),
-            )
-          }
-          items(
-            items = data.categories.filter { it.category.isEnabled },
-            key = { it.category.id },
-          ) { item ->
-            val isSelected = data.selectedCategoryId == item.category.id
-            FilterChip(
-              selected = isSelected,
-              onClick = { viewModel.selectCategory(item.category.id) },
-              label = { Text("${item.category.name} (${item.accountCount})") },
-              colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedContainerColor = ModawenBlue,
-                selectedLabelColor = Color.White,
-              ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = isSelected,
-                borderColor = MaterialTheme.modawenColors.cardBorder,
-                selectedBorderColor = ModawenBlue,
-              ),
-              modifier = Modifier.testTag("category_chip_${item.category.id}"),
-            )
-          }
-        }
-
-        // شريط الانتقال السريع للعملات
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.testTag("currencies_row"),
-        ) {
-          item {
-            val selectedAllCur = data.selectedCurrencyId == null
-            FilterChip(
-              selected = selectedAllCur,
-              onClick = { viewModel.selectCurrency(null) },
-              label = { Text(stringResource(R.string.all_currencies)) },
-              colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedContainerColor = ModawenBlue,
-                selectedLabelColor = Color.White,
-              ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = selectedAllCur,
-                borderColor = MaterialTheme.modawenColors.cardBorder,
-                selectedBorderColor = ModawenBlue,
-              ),
-            )
-          }
-          items(items = data.currencies, key = { it.currency.id }) { item ->
-            val isCurSelected = data.selectedCurrencyId == item.currency.id
-            FilterChip(
-              selected = isCurSelected,
-              onClick = { viewModel.selectCurrency(item.currency.id) },
-              label = { Text(item.currency.name) },
-              colors = FilterChipDefaults.filterChipColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                labelColor = MaterialTheme.colorScheme.onSurface,
-                selectedContainerColor = ModawenBlue,
-                selectedLabelColor = Color.White,
-              ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = isCurSelected,
-                borderColor = MaterialTheme.modawenColors.cardBorder,
-                selectedBorderColor = ModawenBlue,
-              ),
-              modifier = Modifier.testTag("currency_chip_${item.currency.id}"),
-            )
-          }
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         if (data.accounts.isEmpty()) {
           EmptyAccountsPlaceholder(
@@ -786,7 +857,7 @@ private fun AccountsDashboardScaffold(
           )
         } else {
           LazyColumn(
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 44.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
               .weight(1f)
@@ -1046,15 +1117,20 @@ internal fun AccountSummaryCard(
     isDebit -> colors.debitText
     else -> MaterialTheme.colorScheme.onSurface
   }
-  val badgeBg = when {
+  val accentStripColor = when {
     isCredit -> CreditGreen
     isDebit -> DebitRed
     else -> MaterialTheme.colorScheme.outline
   }
-  val indicatorBg = when {
+  val statusPillBg = when {
     isCredit -> colors.creditContainer
     isDebit -> colors.debitContainer
-    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    else -> colors.neutralBadgeBg
+  }
+  val statusLabel = when {
+    isCredit -> creditLabel
+    isDebit -> debitLabel
+    else -> "متزن"
   }
   val indicatorIcon = when {
     isCredit -> Icons.Default.KeyboardArrowUp
@@ -1063,12 +1139,13 @@ internal fun AccountSummaryCard(
   }
 
   Card(
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(16.dp),
     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     border = BorderStroke(1.dp, colors.cardBorder),
-    elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 2.dp),
+    elevation = CardDefaults.cardElevation(defaultElevation = if (colors.isDark) 0.dp else 1.5.dp),
     modifier = Modifier
       .fillMaxWidth()
+      .clip(RoundedCornerShape(16.dp))
       .combinedClickable(
         onClick = onCardClick,
         onLongClick = {
@@ -1081,113 +1158,173 @@ internal fun AccountSummaryCard(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 10.dp),
+        .height(IntrinsicSize.Min),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      // زر الإضافة السريعة (+) وعداد العمليات (بداية البطاقة في RTL)
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-      ) {
-        IconButton(
-          onClick = onQuickAddClick,
-          modifier = Modifier
-            .size(48.dp)
-            .testTag("quick_add_tx_${account.id}"),
-        ) {
-          Icon(
-            imageVector = Icons.Default.NoteAdd,
-            contentDescription = stringResource(R.string.add_transaction_action),
-            tint = colors.accentBlue,
-            modifier = Modifier.size(26.dp),
-          )
-        }
-        Box(
-          contentAlignment = Alignment.Center,
-          modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(ModawenBlue)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        ) {
-          Text(
-            text = account.transactionCount.toString(),
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-          )
-        }
-      }
+      // شريط جانبي رفيع يميّز اتجاه الحساب (له / عليه / متزن) بصرياً
+      Box(
+        modifier = Modifier
+          .width(4.dp)
+          .fillMaxHeight()
+          .background(accentStripColor),
+      )
 
-      Spacer(modifier = Modifier.width(12.dp))
-
-      // اسم الحساب والرصيد المميز بالأحمر (عليه) أو الأخضر (له)
-      Column(
-        modifier = Modifier.weight(1f),
-        horizontalAlignment = Alignment.Start,
+      Row(
+        modifier = Modifier
+          .weight(1f)
+          .padding(start = 10.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text(
-          text = account.name,
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        val statusSuffix = when {
-          isCredit -> "($creditLabel)"
-          isDebit -> "($debitLabel)"
-          else -> ""
-        }
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // زر الإضافة السريعة لقيد جديد على الحساب
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = colors.blueContainer,
+          border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.28f)),
+          modifier = Modifier.size(48.dp),
         ) {
-          Text(
-            text = formatMoney(abs(account.netBalance)),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = balanceColor,
-          )
-          if (statusSuffix.isNotEmpty()) {
-            Text(
-              text = statusSuffix,
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = balanceColor,
+          IconButton(
+            onClick = onQuickAddClick,
+            modifier = Modifier
+              .fillMaxSize()
+              .testTag("quick_add_tx_${account.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.NoteAdd,
+              contentDescription = stringResource(R.string.add_transaction_action),
+              tint = colors.accentBlue,
+              modifier = Modifier.size(24.dp),
             )
           }
-          Text(
-            text = "• ${account.currencyName}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
         }
-      }
 
-      Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(12.dp))
 
-      // أيقونة اتجاه الرصيد الدائرية (مطابقة للصور المرفقة)
-      Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-          .size(38.dp)
-          .clip(CircleShape)
-          .background(indicatorBg),
-      ) {
+        // اسم الحساب، الرصيد مع شارة الاتجاه والعملة، وعدد العمليات
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = account.name,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = formatMoney(abs(account.netBalance)),
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.ExtraBold,
+              color = balanceColor,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = statusPillBg,
+              border = BorderStroke(0.75.dp, balanceColor.copy(alpha = 0.35f)),
+            ) {
+              Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = balanceColor,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
+              )
+            }
+            Text(
+              text = account.currencyName,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = colors.neutralBadgeBg,
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                  contentDescription = null,
+                  tint = colors.accentBlue,
+                  modifier = Modifier.size(13.dp),
+                )
+                Text(
+                  text = "${account.transactionCount} عملية",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                )
+              }
+            }
+
+            if (account.phoneNumber.isNotBlank()) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Phone,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = account.phoneNumber,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // مؤشر اتجاه الرصيد الدائري المميز
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(badgeBg),
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(statusPillBg)
+            .border(1.dp, balanceColor.copy(alpha = 0.3f), CircleShape),
         ) {
-          Icon(
-            imageVector = indicatorIcon,
-            contentDescription = stringResource(R.string.account_status_desc),
-            tint = Color.White,
-            modifier = Modifier.size(18.dp),
-          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(24.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(accentStripColor),
+          ) {
+            Icon(
+              imageVector = indicatorIcon,
+              contentDescription = stringResource(R.string.account_status_desc),
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+          }
         }
       }
     }
@@ -1203,6 +1340,16 @@ private fun BottomSummaryAndFabBar(
   onAddAccountClick: () -> Unit,
 ) {
   val colors = MaterialTheme.modawenColors
+  val netContainerBg = when {
+    totals.netBalance > 0.0 -> colors.creditContainer
+    totals.netBalance < 0.0 -> colors.debitContainer
+    else -> colors.neutralBadgeBg
+  }
+  val netTextColor = when {
+    totals.netBalance > 0.0 -> colors.creditText
+    totals.netBalance < 0.0 -> colors.debitText
+    else -> MaterialTheme.colorScheme.onSurface
+  }
   Surface(
     color = colors.bottomBarDockBg,
     shadowElevation = 10.dp,
@@ -1217,16 +1364,16 @@ private fun BottomSummaryAndFabBar(
         modifier = Modifier
           .fillMaxWidth()
           .navigationBarsPadding()
-          .padding(horizontal = 10.dp, vertical = 8.dp),
+          .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        // شريط الملخص السفلي
+        // شريط الملخص السفلي (عليه / له / الرصيد الصافي)
         Surface(
-          shape = RoundedCornerShape(14.dp),
+          shape = RoundedCornerShape(16.dp),
           color = colors.footerSurface,
           border = BorderStroke(1.25.dp, colors.footerBorder),
-          tonalElevation = if (colors.isDark) 0.dp else 2.dp,
+          tonalElevation = if (colors.isDark) 0.dp else 1.5.dp,
           modifier = Modifier
             .weight(1f)
             .testTag("totals_footer_bar"),
@@ -1234,31 +1381,60 @@ private fun BottomSummaryAndFabBar(
           Column(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
+              .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
           ) {
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Text(
-                text = "$debitLabel: ${formatMoney(totals.totalDebit)}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.debitText,
+              Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$debitLabel: ",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                  color = colors.debitText.copy(alpha = 0.9f),
+                )
+                Text(
+                  text = formatMoney(totals.totalDebit),
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = colors.debitText,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              VerticalDivider(
+                modifier = Modifier.height(18.dp),
+                thickness = 1.dp,
+                color = colors.footerBorder.copy(alpha = 0.7f),
               )
-              Text(
-                text = "$creditLabel: ${formatMoney(totals.totalCredit)}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.creditText,
-              )
+              Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "$creditLabel: ",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                  color = colors.creditText.copy(alpha = 0.9f),
+                )
+                Text(
+                  text = formatMoney(totals.totalCredit),
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = colors.creditText,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
             }
-            HorizontalDivider(
-              modifier = Modifier.padding(vertical = 4.dp),
-              thickness = 0.75.dp,
-              color = colors.footerBorder.copy(alpha = 0.65f),
-            )
             val netText = when {
               totals.netBalance > 0.0 -> stringResource(
                 R.string.net_balance_credit,
@@ -1272,24 +1448,30 @@ private fun BottomSummaryAndFabBar(
               )
               else -> stringResource(R.string.net_balance_zero, currencyName)
             }
-            Text(
-              text = netText,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = when {
-                totals.netBalance > 0.0 -> colors.creditText
-                totals.netBalance < 0.0 -> colors.debitText
-                else -> MaterialTheme.colorScheme.onSurface
-              },
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(netContainerBg)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = netText,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = netTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
 
-        // زر الإضافة الرئيسي بجانب شريط الملخص
+        // زر إضافة حساب جديد
         FloatingActionButton(
           onClick = onAddAccountClick,
+          shape = RoundedCornerShape(16.dp),
           containerColor = ModawenBlue,
           contentColor = Color.White,
           modifier = Modifier.testTag("add_account_fab"),
