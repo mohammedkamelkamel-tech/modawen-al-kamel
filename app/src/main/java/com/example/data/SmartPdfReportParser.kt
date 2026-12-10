@@ -12,6 +12,7 @@ import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 enum class PdfReportSection(
   val labelAr: String,
@@ -141,11 +142,12 @@ object SmartPdfReportParser {
   fun parseExtractedPages(
     pagesText: List<String>,
     collectorPhrase: String = DEFAULT_COLLECTOR_PHRASE,
+    referenceTimeMillis: Long = System.currentTimeMillis(),
   ): ParsedPdfReport {
     val normalizedPages = pagesText.map(::normalizePdfText)
     val combinedText = normalizedPages.joinToString("\n")
     val reportDateStr = extractDateString(combinedText)
-    val reportDateMillis = parseDateMillis(reportDateStr)
+    val reportDateMillis = parseDateMillis(reportDateStr, referenceTimeMillis)
     val reportTitle = extractTitle(combinedText)
 
     val cardDetailsMap = LinkedHashMap<String, String>()
@@ -562,20 +564,88 @@ object SmartPdfReportParser {
     }
   }
 
-  private fun parseDateMillis(dateStr: String?): Long {
-    if (dateStr.isNullOrBlank()) return System.currentTimeMillis()
+  /**
+   * Combines the calendar date (year/month/day) of [reportDateMillis] with the
+   * current wall-clock time (hour/minute/second/millisecond) of [referenceTimeMillis].
+   */
+  fun combineReportDateWithTime(
+    reportDateMillis: Long,
+    referenceTimeMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+  ): Long {
+    val dateCal = Calendar.getInstance(timeZone).apply {
+      timeInMillis = reportDateMillis
+    }
+    val timeCal = Calendar.getInstance(timeZone).apply {
+      timeInMillis = referenceTimeMillis
+    }
+    return Calendar.getInstance(timeZone).apply {
+      clear()
+      set(Calendar.YEAR, dateCal.get(Calendar.YEAR))
+      set(Calendar.MONTH, dateCal.get(Calendar.MONTH))
+      set(Calendar.DAY_OF_MONTH, dateCal.get(Calendar.DAY_OF_MONTH))
+      set(Calendar.HOUR_OF_DAY, timeCal.get(Calendar.HOUR_OF_DAY))
+      set(Calendar.MINUTE, timeCal.get(Calendar.MINUTE))
+      set(Calendar.SECOND, timeCal.get(Calendar.SECOND))
+      set(Calendar.MILLISECOND, timeCal.get(Calendar.MILLISECOND))
+    }.timeInMillis
+  }
+
+  /**
+   * Generates deterministic timestamps for a batch of imported PDF transactions,
+   * preserving the PDF report's date while applying the real device posting time
+   * (hour/minute/second) without rolling over midnight into the next day.
+   */
+  fun buildBatchPostingTimestamps(
+    reportDateMillis: Long,
+    itemCount: Int,
+    postingTimeMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+  ): List<Long> {
+    if (itemCount <= 0) return emptyList()
+    val combined = combineReportDateWithTime(
+      reportDateMillis = reportDateMillis,
+      referenceTimeMillis = postingTimeMillis,
+      timeZone = timeZone,
+    )
+    val dayStart = Calendar.getInstance(timeZone).apply {
+      timeInMillis = combined
+      set(Calendar.HOUR_OF_DAY, 0)
+      set(Calendar.MINUTE, 0)
+      set(Calendar.SECOND, 0)
+      set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val dayEnd = Calendar.getInstance(timeZone).apply {
+      timeInMillis = combined
+      set(Calendar.HOUR_OF_DAY, 23)
+      set(Calendar.MINUTE, 59)
+      set(Calendar.SECOND, 59)
+      set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+    val maxOffset = (itemCount - 1).toLong()
+    val safeBase = combined.coerceAtMost((dayEnd - maxOffset).coerceAtLeast(dayStart))
+    return List(itemCount) { index ->
+      (safeBase + index.toLong()).coerceAtMost(dayEnd)
+    }
+  }
+
+  private fun parseDateMillis(
+    dateStr: String?,
+    referenceTimeMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+  ): Long {
+    if (dateStr.isNullOrBlank()) return referenceTimeMillis
     return runCatching {
       val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
         isLenient = false
-      }.parse(dateStr) ?: return@runCatching System.currentTimeMillis()
-      Calendar.getInstance().apply {
-        time = parsed
-        set(Calendar.HOUR_OF_DAY, 12)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-      }.timeInMillis
-    }.getOrElse { System.currentTimeMillis() }
+        this.timeZone = timeZone
+      }.parse(dateStr) ?: return@runCatching referenceTimeMillis
+      combineReportDateWithTime(
+        reportDateMillis = parsed.time,
+        referenceTimeMillis = referenceTimeMillis,
+        timeZone = timeZone,
+      )
+    }.getOrElse { referenceTimeMillis }
   }
 
   fun normalizePdfText(raw: String): String {

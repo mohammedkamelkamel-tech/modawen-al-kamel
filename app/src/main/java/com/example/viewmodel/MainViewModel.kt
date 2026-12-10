@@ -1769,6 +1769,12 @@ class MainViewModel(
           val allAccounts = accountRepository.getAllAccountsList().associateBy { it.id }.toMutableMap()
           val createdByShopKey = mutableMapOf<String, Long>()
           val toInsert = mutableListOf<TransactionEntity>()
+          val postingTimeMillis = System.currentTimeMillis()
+          val postingTimestamps = SmartPdfReportParser.buildBatchPostingTimestamps(
+            reportDateMillis = session.reportTimestamp,
+            itemCount = selectedItems.size,
+            postingTimeMillis = postingTimeMillis,
+          )
 
           for (item in selectedItems) {
             val targetAccountId = when {
@@ -1804,12 +1810,18 @@ class MainViewModel(
                 collectorPhrase = session.collectorPhrase,
               )
             }
+            val itemTimestamp = postingTimestamps.getOrElse(toInsert.size) {
+              SmartPdfReportParser.combineReportDateWithTime(
+                reportDateMillis = session.reportTimestamp,
+                referenceTimeMillis = postingTimeMillis,
+              )
+            }
             toInsert += TransactionEntity(
               accountId = targetAccountId,
               currencyId = accountCurrencyId,
               amount = item.amount,
               type = item.transactionType,
-              timestamp = session.reportTimestamp + toInsert.size.toLong(),
+              timestamp = itemTimestamp,
               details = finalDetails,
             )
           }
