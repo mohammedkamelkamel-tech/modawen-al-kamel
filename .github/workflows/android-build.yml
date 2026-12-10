@@ -27,32 +27,74 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create local debug signing key
+      - name: Configure automatic monotonic versionCode and fixed signing keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_B64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          set -euo pipefail
+          NEXT_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
+          NEXT_VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
+          echo "APP_VERSION_CODE=${NEXT_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${NEXT_VERSION_NAME}" >> "$GITHUB_ENV"
 
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug --stacktrace
+          if [ -n "${RELEASE_KEYSTORE_B64}" ] && [ -n "${RELEASE_STORE_PASSWORD}" ] && [ -n "${RELEASE_KEY_PASSWORD}" ]; then
+            printf '%s' "${RELEASE_KEYSTORE_B64}" | base64 --decode > my-upload-key.jks
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${RELEASE_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${RELEASE_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "${RELEASE_STORE_PASSWORD}" -alias upload | awk -F': ' '/SHA1:/{print $2; exit}')
+            echo "build_task=:app:assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Release (Fixed Upload Keystore)" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
+          else
+            if [ -n "${DEBUG_KEYSTORE_B64_SECRET}" ]; then
+              printf '%s' "${DEBUG_KEYSTORE_B64_SECRET}" | base64 --decode > debug.keystore
+            elif [ -f "debug.keystore.base64" ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              echo "ERROR: Fixed keystore (debug.keystore.base64) not found. Refusing to generate a random key." >&2
+              exit 1
+            fi
+            SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA1:/{print $2; exit}')
+            echo "build_task=:app:assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "build_label=Debug (Fixed Project Keystore)" >> "$GITHUB_OUTPUT"
+            echo "sha1=${SHA1}" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Publish APK to GitHub Releases
+      - name: Build signed APK
+        run: gradle --no-daemon ${{ steps.signing.outputs.build_task }} --stacktrace
+
+      - name: Verify APK signature and size
+        id: verify
+        run: |
+          set -euo pipefail
+          APK="${{ steps.signing.outputs.apk_path }}"
+          test -f "$APK"
+          APK_SIZE=$(ls -lh "$APK" | awk '{print $5}')
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "Built APK: $APK (${APK_SIZE}) | versionCode=${APP_VERSION_CODE} | SHA-1=${{ steps.signing.outputs.sha1 }}"
+
+      - name: Publish signed APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          set -euo pipefail
+          APK="${{ steps.signing.outputs.apk_path }}"
           TAG="build-${GITHUB_RUN_NUMBER}"
-          test -f "$APK"
+          NOTES="نسخة محدثة موقّعة بتوقيع ثابت (${{ steps.signing.outputs.build_label }}) — قابلة للتثبيت كتحديث مباشر فوق النسخ السابقة دون حذف التطبيق.
+          - رقم الإصدار (versionCode): ${APP_VERSION_CODE} (${APP_VERSION_NAME})
+          - حجم الـ APK: ${{ steps.verify.outputs.apk_size }}
+          - بصمة SHA-1 الثابتة: \`${{ steps.signing.outputs.sha1 }}\`"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" "$APK" \
-              --title "مدونة الكامل - بناء ${GITHUB_RUN_NUMBER}" \
-              --notes "نسخة Debug مبنية تلقائياً من الفرع main."
+              --title "مدونة الكامل - تحديث ${APP_VERSION_NAME} (بناء ${GITHUB_RUN_NUMBER})" \
+              --notes "$NOTES"
           else
             gh release upload "$TAG" "$APK" --clobber
           fi

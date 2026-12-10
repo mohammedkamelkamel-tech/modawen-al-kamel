@@ -16,8 +16,9 @@ android {
     applicationId = "com.aistudio.modawenalkamel.mk74pz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val envVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+    versionCode = envVersionCode ?: 2
+    versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
