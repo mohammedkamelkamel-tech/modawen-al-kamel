@@ -361,7 +361,9 @@ object DatabaseBackupManager {
     val items = mutableListOf<CloudBackupFileItem>()
     val seenNames = mutableSetOf<String>()
 
-    if (NetworkConnectivityHelper.isInternetConnected(context)) {
+    if (NetworkConnectivityHelper.isInternetConnected(context) &&
+      DriveAuthTokenManager.hasPersistentGrant(context)
+    ) {
       val cachedFolderId = AutoBackupPreferences.getDriveAppFolderId(context)
       val (_, listOutcome) = GoogleDriveRestClient.executeWithAutoRefresh(
         context = context,
@@ -670,26 +672,73 @@ object DatabaseBackupManager {
         }
       }
 
-      val targetDocUri = existingDocUri ?: DocumentsContract.createDocument(
-        context.contentResolver,
-        targetDirUri,
-        BACKUP_MIME_TYPE,
-        targetFileName,
-      ) ?: return@runCatching false
+      val existingDoc = existingDocUri
+      val writtenToExisting = if (existingDoc != null) {
+        writeSourceFileToSafUri(context, sourceFile, existingDoc)
+      } else {
+        false
+      }
+      if (writtenToExisting) {
+        return@runCatching true
+      }
 
-      val outputStream = runCatching {
-        context.contentResolver.openOutputStream(targetDocUri, "wt")
-      }.getOrNull() ?: runCatching {
-        context.contentResolver.openOutputStream(targetDocUri, "w")
-      }.getOrNull() ?: return@runCatching false
-
-      outputStream.use { output ->
-        sourceFile.inputStream().use { input ->
-          input.copyTo(output)
+      // بعض مزودات SAF السحابية (مثل Google Drive) لا تسمح بالكتابة المباشرة بوضع wt على ملف قائم؛
+      // نحذف النسخة القديمة بأمان ثم ننشئ ملف .db جديداً محدثاً بنفس الاسم داخل مجلد Modawen Al-Kamel.
+      if (existingDoc != null) {
+        runCatching {
+          DocumentsContract.deleteDocument(context.contentResolver, existingDoc)
         }
       }
-      true
+
+      val createdDocUri = createSafDbDocument(
+        context = context,
+        targetDirUri = targetDirUri,
+        targetFileName = targetFileName,
+      ) ?: return@runCatching false
+
+      writeSourceFileToSafUri(context, sourceFile, createdDocUri)
     }.getOrDefault(false)
+  }
+
+  private fun createSafDbDocument(
+    context: Context,
+    targetDirUri: Uri,
+    targetFileName: String,
+  ): Uri? {
+    val mimeCandidates = listOf(BACKUP_MIME_TYPE, "application/octet-stream")
+    for (mime in mimeCandidates) {
+      val created = runCatching {
+        DocumentsContract.createDocument(
+          context.contentResolver,
+          targetDirUri,
+          mime,
+          targetFileName,
+        )
+      }.getOrNull()
+      if (created != null) return created
+    }
+    return null
+  }
+
+  private fun writeSourceFileToSafUri(
+    context: Context,
+    sourceFile: File,
+    targetDocUri: Uri,
+  ): Boolean {
+    val modes = listOf("wt", "w", "rwt")
+    for (mode in modes) {
+      val wrote = runCatching {
+        context.contentResolver.openOutputStream(targetDocUri, mode)?.use { output ->
+          sourceFile.inputStream().use { input ->
+            input.copyTo(output)
+          }
+          output.flush()
+          true
+        } ?: false
+      }.getOrDefault(false)
+      if (wrote) return true
+    }
+    return false
   }
 
   fun shareBackupFile(

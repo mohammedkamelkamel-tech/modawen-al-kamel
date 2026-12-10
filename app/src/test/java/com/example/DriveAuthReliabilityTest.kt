@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.AutoBackupPreferences
 import com.example.data.GoogleDriveRestClient
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
@@ -7,6 +8,7 @@ import com.google.android.gms.common.api.Status
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeoutException
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,7 +55,7 @@ class DriveAuthReliabilityTest {
   }
 
   @Test
-  fun isTransientNetworkOrServiceError_distinguishesTransientFromAuthRevocation() {
+  fun isTransientNetworkOrServiceError_distinguishesTransientFromOAuthConfigErrors() {
     assertTrue(GoogleDriveRestClient.isTransientNetworkOrServiceError(IOException("offline")))
     assertTrue(GoogleDriveRestClient.isTransientNetworkOrServiceError(TimeoutException("timed out")))
     assertTrue(
@@ -71,15 +73,11 @@ class DriveAuthReliabilityTest {
         ApiException(Status(CommonStatusCodes.TIMEOUT))
       )
     )
-    assertTrue(
-      GoogleDriveRestClient.isTransientNetworkOrServiceError(
-        ApiException(Status(CommonStatusCodes.INTERNAL_ERROR))
-      )
-    )
 
+    // الرمزان 8 و 10 يدلان على إعداد عميل OAuth وليسا انقطاعاً مؤقتاً للإنترنت
     assertFalse(
       GoogleDriveRestClient.isTransientNetworkOrServiceError(
-        ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
+        ApiException(Status(CommonStatusCodes.INTERNAL_ERROR))
       )
     )
     assertFalse(
@@ -89,31 +87,46 @@ class DriveAuthReliabilityTest {
     )
     assertFalse(
       GoogleDriveRestClient.isTransientNetworkOrServiceError(
-        IllegalStateException("permanent error")
+        ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
       )
     )
   }
 
   @Test
-  fun mapAuthorizationApiException_marksTransientCodesAsRecoverableOffline() {
+  fun mapAuthorizationApiException_classifiesCode8AndCode10AsOAuthConfigErrorsNotOffline() {
     val netErr = GoogleDriveRestClient.mapAuthorizationApiException(
       ApiException(Status(CommonStatusCodes.NETWORK_ERROR))
     )
     assertTrue(netErr.isRecoverableOffline)
+    assertFalse(netErr.isOAuthConfigError)
 
-    val internalErr = GoogleDriveRestClient.mapAuthorizationApiException(
+    val code8 = GoogleDriveRestClient.mapAuthorizationApiException(
       ApiException(Status(CommonStatusCodes.INTERNAL_ERROR))
     )
-    assertTrue(internalErr.isRecoverableOffline)
+    assertFalse(code8.isRecoverableOffline)
+    assertTrue(code8.isOAuthConfigError)
+
+    val code10 = GoogleDriveRestClient.mapAuthorizationApiException(
+      ApiException(Status(CommonStatusCodes.DEVELOPER_ERROR))
+    )
+    assertFalse(code10.isRecoverableOffline)
+    assertTrue(code10.isOAuthConfigError)
 
     val signInReq = GoogleDriveRestClient.mapAuthorizationApiException(
       ApiException(Status(CommonStatusCodes.SIGN_IN_REQUIRED))
     )
     assertFalse(signInReq.isRecoverableOffline)
+    assertFalse(signInReq.isOAuthConfigError)
+  }
 
-    val devErr = GoogleDriveRestClient.mapAuthorizationApiException(
-      ApiException(Status(CommonStatusCodes.DEVELOPER_ERROR))
+  @Test
+  fun formatTreeFolderLabel_hidesEncodedGoogleDriveDocumentIds() {
+    val rawEncoded = "acc=2;doc=encoded=xfHF8A5313DhGyed1VI1xACIJYLSxI9AdMIha_NCOm1sV-7EMZy1vBQGV6qN=zjNqnXU"
+    assertTrue(AutoBackupPreferences.isRawEncodedDriveDocId(rawEncoded))
+    assertEquals(
+      "Google Drive • Modawen Al-Kamel",
+      AutoBackupPreferences.formatTreeFolderLabel(rawEncoded),
     )
-    assertFalse(devErr.isRecoverableOffline)
+    assertFalse(AutoBackupPreferences.isRawEncodedDriveDocId("Google Drive / Modawen Al-Kamel"))
   }
 }

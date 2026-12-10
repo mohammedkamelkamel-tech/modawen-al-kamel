@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -558,56 +560,23 @@ fun DriveConnectedAccountCard(
           )
         }
       }
-      if (onAuthorizeClick != null) {
-        Button(
-          onClick = onAuthorizeClick,
-          colors = ButtonDefaults.buttonColors(
-            containerColor = if (isAuthorized && folderReady) CreditGreen else ModawenBlue,
-            contentColor = Color.White,
-          ),
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .testTag("authorize_drive_folder_button"),
-        ) {
-          Text(
-            text = when {
-              isAuthorized && folderReady -> "التفويض مفعّل • التحقق من مجلد «$folderName»"
-              isAuthorized -> "تهيئة مجلد «$folderName» على Google Drive"
-              else -> "ربط وتفويض Google Drive وإنشاء مجلد التطبيق"
-            },
-            fontWeight = FontWeight.Bold,
-          )
-        }
-      }
-      if (onGoogleSignInClick != null && !isAuthorized) {
-        OutlinedButton(
-          onClick = onGoogleSignInClick,
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .testTag("google_signin_fallback_button"),
-        ) {
-          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
-          Spacer(modifier = Modifier.width(6.dp))
-          Text("تفويض الحساب عبر Google Sign-In", fontWeight = FontWeight.SemiBold)
-        }
-      }
       if (onLinkSafFolderClick != null) {
         if (hasSafLink) {
           OutlinedButton(
             onClick = onLinkSafFolderClick,
             modifier = Modifier
               .fillMaxWidth()
-              .height(44.dp)
+              .heightIn(min = 48.dp)
               .testTag("card_change_drive_saf_folder_button"),
           ) {
             Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, tint = colors.creditText)
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = "مجلد SAF الدائم مرتبط ($linkedSafFolderLabel) • تغيير",
+              text = "مجلد SAF مرتبط ($linkedSafFolderLabel) • تغيير",
               color = colors.creditText,
               fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+              maxLines = 2,
             )
           }
         } else {
@@ -619,7 +588,7 @@ fun DriveConnectedAccountCard(
             ),
             modifier = Modifier
               .fillMaxWidth()
-              .height(46.dp)
+              .heightIn(min = 48.dp)
               .testTag("card_link_drive_saf_folder_button"),
           ) {
             Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
@@ -627,8 +596,65 @@ fun DriveConnectedAccountCard(
             Text(
               text = "ربط مجلد Drive السحابي الدائم (SAF)",
               fontWeight = FontWeight.Bold,
+              textAlign = TextAlign.Center,
             )
           }
+        }
+      }
+      if (onAuthorizeClick != null) {
+        if (hasSafLink && !isAuthorized) {
+          OutlinedButton(
+            onClick = onAuthorizeClick,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("authorize_drive_folder_button"),
+          ) {
+            Text(
+              text = "تفويض Google Drive (OAuth) — اختياري",
+              fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+            )
+          }
+        } else {
+          Button(
+            onClick = onAuthorizeClick,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = if (isAuthorized && folderReady) CreditGreen else ModawenBlue,
+              contentColor = Color.White,
+            ),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("authorize_drive_folder_button"),
+          ) {
+            Text(
+              text = when {
+                isAuthorized && folderReady -> "التفويض مفعّل • مجلد «$folderName»"
+                isAuthorized -> "تهيئة مجلد «$folderName» على Drive"
+                else -> "تفويض Google Drive (OAuth)"
+              },
+              fontWeight = FontWeight.Bold,
+              textAlign = TextAlign.Center,
+            )
+          }
+        }
+      }
+      if (onGoogleSignInClick != null && !isAuthorized && !hasSafLink) {
+        OutlinedButton(
+          onClick = onGoogleSignInClick,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("google_signin_fallback_button"),
+        ) {
+          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "تفويض الحساب عبر Google Sign-In",
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+          )
         }
       }
     }

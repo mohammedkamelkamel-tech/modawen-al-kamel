@@ -48,6 +48,7 @@ sealed interface DriveAuthResult {
   data class Failed(
     val reasonAr: String,
     val isRecoverableOffline: Boolean = false,
+    val isOAuthConfigError: Boolean = false,
   ) : DriveAuthResult
 }
 
@@ -58,6 +59,7 @@ sealed interface GoogleSignInTokenResult {
     val reasonAr: String,
     val isCancelled: Boolean = false,
     val isTransientNetworkError: Boolean = false,
+    val isOAuthConfigError: Boolean = false,
   ) : GoogleSignInTokenResult
 }
 
@@ -238,7 +240,7 @@ object GoogleDriveRestClient {
     }
 
     val apiEx = authClientError?.let { findApiException(it) }
-    if (apiEx != null && apiEx.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+    if (apiEx != null && isOAuthConfigurationStatusCode(apiEx.statusCode)) {
       return@withContext mapAuthorizationApiException(apiEx, context)
     }
 
@@ -467,6 +469,7 @@ object GoogleDriveRestClient {
           reasonAr = mapped.reasonAr,
           isCancelled = false,
           isTransientNetworkError = mapped.isRecoverableOffline,
+          isOAuthConfigError = mapped.isOAuthConfigError,
         )
       }
     } catch (err: Exception) {
@@ -718,10 +721,15 @@ object GoogleDriveRestClient {
     return null
   }
 
+  internal fun isOAuthConfigurationStatusCode(statusCode: Int): Boolean {
+    return statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
+      statusCode == CommonStatusCodes.INTERNAL_ERROR ||
+      statusCode == 12500
+  }
+
   internal fun isTransientApiStatusCode(statusCode: Int): Boolean {
     return statusCode == CommonStatusCodes.NETWORK_ERROR ||
       statusCode == CommonStatusCodes.TIMEOUT ||
-      statusCode == CommonStatusCodes.INTERNAL_ERROR ||
       statusCode == CommonStatusCodes.INTERRUPTED ||
       statusCode == CommonStatusCodes.RECONNECTION_TIMED_OUT ||
       statusCode == CommonStatusCodes.RECONNECTION_TIMED_OUT_DURING_UPDATE
@@ -1171,23 +1179,30 @@ object GoogleDriveRestClient {
     val shaSuffix = context?.let { getAppSigningSha1Fingerprint(it) }
       ?.let { "\n• بصمة SHA-1: $it" }
       .orEmpty()
+    val hasSafLink = context?.let { AutoBackupPreferences.hasLinkedFolderUri(it) } == true
 
     return when (apiEx.statusCode) {
       CommonStatusCodes.NETWORK_ERROR,
       CommonStatusCodes.TIMEOUT,
-      CommonStatusCodes.INTERNAL_ERROR,
       CommonStatusCodes.INTERRUPTED,
       CommonStatusCodes.RECONNECTION_TIMED_OUT,
       CommonStatusCodes.RECONNECTION_TIMED_OUT_DURING_UPDATE -> DriveAuthResult.Failed(
-        reasonAr = "تعذر تفويض حساب Google Drive مؤقتاً بسبب الشبكة أو خدمة Google Play (رمز ${apiEx.statusCode}). ستُعاد المحاولة تلقائياً.",
+        reasonAr = "تعذر الاتصال بخدمة Google Drive مؤقتاً بسبب الشبكة (رمز ${apiEx.statusCode}). ستُعاد المحاولة تلقائياً.",
         isRecoverableOffline = true,
       )
       CommonStatusCodes.SIGN_IN_REQUIRED -> DriveAuthResult.Failed(
         reasonAr = "يلزم تسجيل الدخول وتفويض صلاحيات Google Drive من شاشة مزامنة جوجل درايف.",
       )
+      CommonStatusCodes.INTERNAL_ERROR,
       CommonStatusCodes.DEVELOPER_ERROR,
       12500 -> DriveAuthResult.Failed(
-        reasonAr = "تعذر إتمام تفويض Google OAuth (رمز ${apiEx.statusCode}): تأكد من تفعيل Drive API وتسجيل معرف عميل Android OAuth في Google Cloud$pkgSuffix$shaSuffix\nأو استخدم الخيار السلس والجاهز مباشرة: «ربط مجلد Drive السحابي الدائم (SAF)» لحفظ نسخ (.db) داخل مجلد «$APP_DRIVE_FOLDER_NAME».",
+        reasonAr = if (hasSafLink) {
+          "مجلد Google Drive الدائم (SAF) نشط بالفعل ويحفظ نسخ (.db) داخل «$APP_DRIVE_FOLDER_NAME» تلقائياً. تفويض OAuth اختياري ويتطلب تسجيل عميل Android في Google Cloud (رمز ${apiEx.statusCode})."
+        } else {
+          "تفويض Google OAuth يتطلب تسجيل عميل Android في Google Cloud (رمز ${apiEx.statusCode})$pkgSuffix$shaSuffix\nللمزامنة الفورية الدائمة بدون إعداد سحابي، اضغط «ربط مجلد Drive السحابي الدائم (SAF)» لحفظ نسخ (.db) داخل مجلد «$APP_DRIVE_FOLDER_NAME»."
+        },
+        isRecoverableOffline = false,
+        isOAuthConfigError = true,
       )
       CommonStatusCodes.API_NOT_CONNECTED,
       CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED -> DriveAuthResult.Failed(

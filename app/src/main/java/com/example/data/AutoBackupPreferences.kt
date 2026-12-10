@@ -48,7 +48,9 @@ object AutoBackupPreferences {
 
   private const val PREFS_NAME = "modawen_backup_prefs"
   private const val KEY_DRIVE_TREE_URI = "drive_sync_tree_uri"
+  private const val KEY_DRIVE_TREE_LABEL = "drive_sync_tree_label"
   private const val KEY_LOCAL_TREE_URI = "local_backup_tree_uri"
+  private const val KEY_LOCAL_TREE_LABEL = "local_backup_tree_label"
   private const val KEY_DRIVE_RETRY_PENDING = "drive_retry_pending"
   private const val KEY_DRIVE_LAST_ERROR = "drive_last_error"
   private const val KEY_DRIVE_LAST_ERROR_AT = "drive_last_error_at"
@@ -91,11 +93,20 @@ object AutoBackupPreferences {
     val authorizedFlag = prefs.getBoolean(KEY_DRIVE_AUTHORIZED, false) ||
       (DriveAuthTokenManager.hasPersistentGrant(context) && effectiveCategory != DriveErrorCategory.AUTH_REQUIRED)
 
+    val localLabel = localUri?.let {
+      prefs.getString(KEY_LOCAL_TREE_LABEL, null)?.takeIf { lbl -> lbl.isNotBlank() && !isRawEncodedDriveDocId(lbl) }
+        ?: formatTreeFolderLabel(it)
+    }
+    val driveLabel = driveUri?.let {
+      prefs.getString(KEY_DRIVE_TREE_LABEL, null)?.takeIf { lbl -> lbl.isNotBlank() && !isRawEncodedDriveDocId(lbl) }
+        ?: formatTreeFolderLabel(it)
+    }
+
     return BackupPreferencesState(
       localFolderUri = localUri,
-      localFolderLabel = localUri?.let { formatTreeFolderLabel(it) },
+      localFolderLabel = localLabel,
       driveFolderUri = driveUri,
-      driveFolderLabel = driveUri?.let { formatTreeFolderLabel(it) },
+      driveFolderLabel = driveLabel,
       isDriveRetryPending = retryPending,
       lastDriveErrorMessage = rawErrMsg,
       lastDriveErrorAt = errorAt,
@@ -121,8 +132,10 @@ object AutoBackupPreferences {
 
   fun saveLocalBackupFolderUri(context: Context, uri: Uri) {
     takePersistableReadWritePermission(context, uri)
+    val resolvedLabel = resolveReadableTreeLabel(context, uri)
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putString(KEY_LOCAL_TREE_URI, uri.toString())
+      putString(KEY_LOCAL_TREE_LABEL, resolvedLabel)
     }
     refreshState(context)
   }
@@ -130,6 +143,7 @@ object AutoBackupPreferences {
   fun clearLocalBackupFolderUri(context: Context) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       remove(KEY_LOCAL_TREE_URI)
+      remove(KEY_LOCAL_TREE_LABEL)
     }
     refreshState(context)
   }
@@ -141,13 +155,17 @@ object AutoBackupPreferences {
   }
 
   fun getLocalBackupFolderLabel(context: Context): String? {
-    return getLocalBackupFolderUri(context)?.let { formatTreeFolderLabel(it) }
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val saved = prefs.getString(KEY_LOCAL_TREE_LABEL, null)?.takeIf { it.isNotBlank() && !isRawEncodedDriveDocId(it) }
+    return saved ?: getLocalBackupFolderUri(context)?.let { formatTreeFolderLabel(it) }
   }
 
   fun saveLinkedFolderUri(context: Context, uri: Uri) {
     takePersistableReadWritePermission(context, uri)
+    val resolvedLabel = resolveReadableTreeLabel(context, uri)
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       putString(KEY_DRIVE_TREE_URI, uri.toString())
+      putString(KEY_DRIVE_TREE_LABEL, resolvedLabel)
     }
     refreshState(context)
   }
@@ -155,6 +173,7 @@ object AutoBackupPreferences {
   fun clearLinkedFolderUri(context: Context) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
       remove(KEY_DRIVE_TREE_URI)
+      remove(KEY_DRIVE_TREE_LABEL)
     }
     refreshState(context)
   }
@@ -166,7 +185,9 @@ object AutoBackupPreferences {
   }
 
   fun getLinkedFolderLabel(context: Context): String? {
-    return getLinkedFolderUri(context)?.let { formatTreeFolderLabel(it) }
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val saved = prefs.getString(KEY_DRIVE_TREE_LABEL, null)?.takeIf { it.isNotBlank() && !isRawEncodedDriveDocId(it) }
+    return saved ?: getLinkedFolderUri(context)?.let { formatTreeFolderLabel(it) }
   }
 
   fun hasLinkedFolderUri(context: Context): Boolean {
@@ -308,14 +329,26 @@ object AutoBackupPreferences {
   }
 
   fun formatTreeFolderLabel(rawUri: String): String {
-    val uri = rawUri.toUri()
-    val docId = runCatching {
-      if (DocumentsContract.isTreeUri(uri)) {
-        DocumentsContract.getTreeDocumentId(uri)
-      } else {
-        null
-      }
-    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+    val uri = runCatching { rawUri.toUri() }.getOrNull()
+    val authority = uri?.authority.orEmpty()
+    val docId = if (uri != null) {
+      runCatching {
+        if (DocumentsContract.isTreeUri(uri)) {
+          DocumentsContract.getTreeDocumentId(uri)
+        } else {
+          null
+        }
+      }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+    } else {
+      rawUri
+    }
+
+    if (authority.contains("com.google.android.apps.docs", ignoreCase = true) ||
+      isRawEncodedDriveDocId(docId) ||
+      isRawEncodedDriveDocId(rawUri)
+    ) {
+      return "Google Drive • ${GoogleDriveRestClient.APP_DRIVE_FOLDER_NAME}"
+    }
 
     return when {
       docId.startsWith("primary:") -> {
@@ -327,7 +360,38 @@ object AutoBackupPreferences {
         if (sub.isEmpty()) docId.substringBefore(':') else sub
       }
       docId.isNotBlank() -> docId
-      else -> rawUri
+      else -> "مجلد المزامنة الدائم"
+    }
+  }
+
+  internal fun isRawEncodedDriveDocId(value: String): Boolean {
+    val trimmed = value.trim()
+    return trimmed.contains("doc=encoded=", ignoreCase = true) ||
+      trimmed.startsWith("acc=", ignoreCase = true) ||
+      trimmed.contains("com.google.android.apps.docs.storage", ignoreCase = true)
+  }
+
+  private fun resolveReadableTreeLabel(context: Context, treeUri: Uri): String {
+    val isGoogleDrive = treeUri.authority.orEmpty().contains("com.google.android.apps.docs", ignoreCase = true)
+    val queriedName = runCatching {
+      val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+      val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+      context.contentResolver.query(
+        rootDocUri,
+        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+        if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx)?.trim() else null
+      }
+    }.getOrNull()?.takeIf { it.isNotBlank() && !isRawEncodedDriveDocId(it) }
+
+    return when {
+      queriedName != null && isGoogleDrive -> "Google Drive / $queriedName"
+      queriedName != null -> queriedName
+      else -> formatTreeFolderLabel(treeUri.toString())
     }
   }
 

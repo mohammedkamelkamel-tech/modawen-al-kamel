@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -422,7 +423,10 @@ fun DriveSyncScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        if (backupPrefsState.isDriveRetryPending || backupPrefsState.lastDriveErrorMessage != null) {
+        val hasSafFolderLinked = !backupPrefsState.driveFolderUri.isNullOrBlank()
+        val shouldShowAlertBanner = (backupPrefsState.isDriveRetryPending || backupPrefsState.lastDriveErrorMessage != null) &&
+          !(hasSafFolderLinked && backupPrefsState.driveErrorCategory == DriveErrorCategory.AUTH_REQUIRED)
+        if (shouldShowAlertBanner) {
           DriveSyncAlertBanner(
             category = backupPrefsState.driveErrorCategory,
             errorMessage = backupPrefsState.lastDriveErrorMessage
@@ -514,7 +518,7 @@ fun DriveSyncScreen(
               colors = ButtonDefaults.buttonColors(containerColor = ModawenBlue),
               modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("drive_backup_now_button"),
             ) {
               Icon(imageVector = Icons.Default.Backup, contentDescription = null)
@@ -525,7 +529,7 @@ fun DriveSyncScreen(
               onClick = { viewModel.backupToGoogleDrive(context, shareWithDriveApp = true) },
               modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .heightIn(min = 48.dp)
                 .testTag("drive_share_manual_button"),
             ) {
               Icon(imageVector = Icons.Default.Share, contentDescription = null)
@@ -539,7 +543,7 @@ fun DriveSyncScreen(
               },
               modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("drive_restore_button"),
             ) {
               Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null)
@@ -551,7 +555,7 @@ fun DriveSyncScreen(
               colors = ButtonDefaults.buttonColors(containerColor = RestoreGreen),
               modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp),
+                .heightIn(min = 48.dp),
             ) {
               Icon(imageVector = Icons.Default.History, contentDescription = null)
               Spacer(modifier = Modifier.width(8.dp))
@@ -1189,41 +1193,41 @@ private fun DriveSyncAlertBanner(
       }
       if (isAuthError) {
         Button(
-          onClick = onAuthorizeNow,
+          onClick = onLinkSafFolder,
           colors = ButtonDefaults.buttonColors(
-            containerColor = ModawenBlue,
+            containerColor = RestoreGreen,
             contentColor = Color.White,
           ),
           modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .testTag("reauthorize_drive_now_button"),
+            .heightIn(min = 48.dp)
+            .testTag("banner_link_drive_saf_folder_button"),
         ) {
-          Icon(imageVector = Icons.Default.AddToDrive, contentDescription = null)
+          Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null)
           Spacer(modifier = Modifier.width(6.dp))
-          Text("تفويض Google Drive الآن", fontWeight = FontWeight.Bold)
+          Text("ربط مجلد Drive السحابي الدائم (SAF)", fontWeight = FontWeight.Bold)
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           OutlinedButton(
+            onClick = onAuthorizeNow,
+            modifier = Modifier
+              .weight(1f)
+              .heightIn(min = 48.dp)
+              .testTag("reauthorize_drive_now_button"),
+          ) {
+            Text("تفويض Google Drive")
+          }
+          OutlinedButton(
             onClick = onSignInWithGoogle,
             modifier = Modifier
               .weight(1f)
-              .height(44.dp)
+              .heightIn(min = 48.dp)
               .testTag("signin_drive_fallback_banner_button"),
           ) {
             Text("حساب Google")
-          }
-          OutlinedButton(
-            onClick = onLinkSafFolder,
-            modifier = Modifier
-              .weight(1f)
-              .height(44.dp)
-              .testTag("banner_link_drive_saf_folder_button"),
-          ) {
-            Text("ربط مجلد SAF")
           }
         }
         Row(

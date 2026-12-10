@@ -262,16 +262,23 @@ object BackupExecutionCoordinator {
               if (updated != settings) {
                 app.settingsRepository.saveAppSettings(updated)
               }
-              postDriveErrorNotification(
-                context = context,
-                title = when {
-                  uploadOutcome.isAuthError -> "مدونة الكامل • يتطلب تفويض Google Drive"
-                  isHourlySync -> "مدونة الكامل • فشلت المزامنة الساعية مع Google Drive"
-                  else -> "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
-                },
-                reason = uploadOutcome.reasonAr,
-                isAuthRequired = uploadOutcome.isAuthError,
-              )
+              val shouldNotifyBackgroundAuth = !uploadOutcome.isAuthError ||
+                (!AutoBackupPreferences.hasLinkedFolderUri(context) &&
+                  !AutoBackupPreferences.isAuthNotificationPosted(context))
+              if (shouldNotifyBackgroundAuth) {
+                postDriveErrorNotification(
+                  context = context,
+                  title = when {
+                    uploadOutcome.isOAuthConfigError -> "مدونة الكامل • اربط مجلد Drive الدائم (SAF)"
+                    uploadOutcome.isAuthError -> "مدونة الكامل • يتطلب تفويض Google Drive"
+                    isHourlySync -> "مدونة الكامل • فشلت المزامنة الساعية مع Google Drive"
+                    else -> "مدونة الكامل • فشل رفع النسخة إلى Google Drive"
+                  },
+                  reason = uploadOutcome.reasonAr,
+                  isAuthRequired = uploadOutcome.isAuthError,
+                  openDriveOnly = uploadOutcome.isOAuthConfigError,
+                )
+              }
               return@withLock BackupExecutionResult(
                 success = false,
                 localSaved = runLocal,
@@ -375,6 +382,7 @@ object BackupExecutionCoordinator {
       val reasonAr: String,
       val isAuthError: Boolean = false,
       val isNetworkError: Boolean = false,
+      val isOAuthConfigError: Boolean = false,
     ) : DirectUploadOutcome
   }
 
@@ -432,6 +440,7 @@ object BackupExecutionCoordinator {
             reasonAr = authOutcome.reasonAr,
             isAuthError = !authOutcome.isRecoverableOffline,
             isNetworkError = authOutcome.isRecoverableOffline,
+            isOAuthConfigError = authOutcome.isOAuthConfigError,
           )
         }
         is DriveAuthResult.Authorized -> DirectUploadOutcome.Failure("خطأ غير متوقع في التفويض")
@@ -475,17 +484,19 @@ object BackupExecutionCoordinator {
     title: String,
     reason: String,
     isAuthRequired: Boolean = false,
+    openDriveOnly: Boolean = false,
   ) {
     if (!hasNotificationPermission(context)) return
     if (isAuthRequired && AutoBackupPreferences.isAuthNotificationPosted(context)) {
       return
     }
     ensureErrorNotificationChannel(context)
+    val shouldTriggerAuthOnTap = isAuthRequired && !openDriveOnly
     val pendingIntent = createMainActivityPendingIntent(
       context = context,
-      requestCode = if (isAuthRequired) REQUEST_CODE_DRIVE_AUTH_ACTION else NOTIFICATION_ID_DRIVE_ERROR,
+      requestCode = if (shouldTriggerAuthOnTap) REQUEST_CODE_DRIVE_AUTH_ACTION else NOTIFICATION_ID_DRIVE_ERROR,
       openDriveSync = true,
-      triggerDriveAuth = isAuthRequired,
+      triggerDriveAuth = shouldTriggerAuthOnTap,
     )
 
     val builder = NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_ERROR)
@@ -500,7 +511,7 @@ object BackupExecutionCoordinator {
     if (isAuthRequired) {
       builder.addAction(
         0,
-        "تفويض Google Drive الآن",
+        if (openDriveOnly) "فتح إعدادات جوجل درايف" else "تفويض Google Drive الآن",
         pendingIntent,
       )
     }
