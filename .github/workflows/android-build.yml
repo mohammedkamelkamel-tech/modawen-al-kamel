@@ -378,13 +378,6 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload signed APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: modawen-al-kamel-apk-${{ env.APP_VERSION_NAME }}
-          path: ${{ steps.signing.outputs.apk_path }}
-          retention-days: 30
-
       - name: Publish signed APK to GitHub Releases
         shell: bash
         env:
